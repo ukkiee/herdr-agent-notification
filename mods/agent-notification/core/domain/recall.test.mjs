@@ -22,16 +22,21 @@ function lists(agents, { machines = [HERE], parents = {} } = {}) {
 // Runs the lists through recall() in order, from nothing known, and gives each step's recalls.
 function steps(...all) {
   let known = new Map();
+  let ready = [];
   return all.map((l) => {
-    const r = recall(known, readLists(l));
+    const seen = readLists(l);
+    const r = recall(known, seen, ready);
     known = r.known;
+    ready = seen.ready;
     return r.recall;
   });
 }
 
 test("an agent that turns working or idle from blocked or done has its notification recalled", () => {
-  for (const [from, to] of [["blocked", "working"], ["blocked", "idle"], ["done", "working"], ["done", "idle"]]) {
-    const [, second] = steps(lists([agent("t1", from, 1)]), lists([agent("t1", to, 2)]));
+  // Herdr's seq goes up with each new 7501 word (src/model.rs set_word). Looking at a done agent
+  // turns it idle without one (mark_seen, set_turn), so that change keeps its seq.
+  for (const [from, to, seq] of [["blocked", "working", 2], ["blocked", "idle", 2], ["done", "working", 2], ["done", "idle", 1]]) {
+    const [, second] = steps(lists([agent("t1", from, 1)]), lists([agent("t1", to, seq)]));
     assert.deepEqual(second, ["t1"], `${from} → ${to}`);
   }
 });
@@ -60,6 +65,23 @@ test("the same lists seen again recall nothing", () => {
 test("agents seen for the first time keep their notifications, as after Herdr starts", () => {
   const [first] = steps(lists([agent("t1", "blocked"), agent("t2", "done"), agent("t3", "idle"), agent("t4", "working")]));
   assert.deepEqual(first, []);
+});
+
+test("an agent first seen working or idle after its machine was ready has its notification recalled", () => {
+  // A blocked spell between two looks can have left a notification before the watch saw it.
+  const [, second] = steps(lists([agent("t1", "working", 1)]), lists([agent("t1", "working", 1), agent("t2", "working"), agent("t3", "idle"), agent("t4", "blocked"), agent("t5", "done")]));
+  assert.deepEqual(second.sort(), ["t2", "t3"]);
+});
+
+test("an agent first seen as its machine turns ready keeps its notification, as after Herdr starts", () => {
+  const nuc = (layout) => [HERE, { name: "nuc-pro", layout }];
+  const [, ready, later] = steps(
+    lists([], { machines: nuc("loading") }),
+    lists([agent("nuc-pro/t2", "idle", 1)], { machines: nuc("ready") }),
+    lists([agent("nuc-pro/t2", "idle", 1), agent("nuc-pro/t3", "idle")], { machines: nuc("ready") }),
+  );
+  assert.deepEqual(ready, []);
+  assert.deepEqual(later, ["nuc-pro/t3"]);
 });
 
 test("an agent gone from the list has its notification recalled, whatever it was", () => {

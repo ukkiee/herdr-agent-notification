@@ -12,9 +12,12 @@ import { isWatch } from "./core/domain/layout.js";
 import { READY_KEY, readReady } from "./core/domain/ready.js";
 import { openToast } from "./core/app/toast.js";
 import { checkReady, takeFailures, CHECK_EVERY_MS, AgentWatch, LOOK_EVERY_MS } from "./core/app/watch.js";
+import { RecallQueue } from "./core/app/recall-queue.js";
 import { appFiles, dataFolder } from "./adapters/out/app-files.js";
 import { diagnose, ask, send, remove } from "./adapters/out/notifier-runner.js";
 import { renderToast } from "./adapters/in/toast-view.js";
+
+const live = () => ({ agents: agents(), terminals: terminals(), machines: machines() });
 
 export default class AgentNotification extends View {
   init(_given, cx) {
@@ -44,8 +47,7 @@ export default class AgentNotification extends View {
     cx.timer.every(CHECK_EVERY_MS, (cx) => this.tick(cx));
     this.tick(cx);
     this.agentWatch = new AgentWatch();
-    this.toRecall = new Set();
-    this.recalling = false;
+    this.recalls = new RecallQueue();
     // render runs on every change of Herdr's live lists; the timer covers a window that is not drawn.
     cx.timer.every(LOOK_EVERY_MS, (cx) => this.look(cx));
     this.look(cx);
@@ -91,30 +93,19 @@ export default class AgentNotification extends View {
 
   // Compares the agents with the last look: sets the badge when its count changed, and recalls.
   look(cx) {
-    const { recall, badge } = this.agentWatch.observe({ agents: agents(), terminals: terminals(), machines: machines() }, Date.now());
+    const { recall, badge } = this.agentWatch.observe(live(), Date.now());
     if (badge) setBadge(badge.text);
-    for (const terminal of recall) this.toRecall.add(terminal);
+    this.recalls.add(recall);
     this.recallQueued(cx);
   }
 
-  // Removes the queued notifications one at a time. Until the ready state names the app (none
-  // yet, or the app cannot run) they stay queued; each look tries again.
+  // Removes the queued notifications (core/app/recall-queue.js). Until the ready state names the
+  // app (none yet, or the app cannot run) they stay queued; each look tries again.
   recallQueued(cx) {
-    if (this.recalling || this.toRecall.size === 0) return;
+    if (this.recalls.running || this.recalls.size === 0) return;
     const ready = readReady(shared(READY_KEY));
     if (!ready?.ok) return;
-    this.recalling = true;
-    cx.spawn(async () => {
-      try {
-        // A Set visits what is added while it is walked, so a recall queued meanwhile is not left.
-        for (const terminal of this.toRecall) {
-          this.toRecall.delete(terminal);
-          await remove(ready.notifier, terminal);
-        }
-      } finally {
-        this.recalling = false;
-      }
-    });
+    cx.spawn(() => this.recalls.run({ live, remove: (terminal) => remove(ready.notifier, terminal), now: () => Date.now() }));
   }
 
   render(cx) {

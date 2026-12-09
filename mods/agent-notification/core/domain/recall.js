@@ -24,6 +24,7 @@ const listOf = (value) => (Array.isArray(value) ? value.filter(isObject) : []);
 //   blocked: how many of those are blocked or error.
 //   loading: a machine's layout is still loading, so its agents may not be listed yet.
 //   unavailable: the machines (null: this computer) whose layout is unavailable.
+//   ready: the machines whose layout is ready.
 export function readLists({ agents, terminals, machines }) {
   const sub = new Set(listOf(terminals)
     .filter((t) => typeof t.address === "string" && typeof t.parent === "string" && t.parent !== "")
@@ -39,29 +40,47 @@ export function readLists({ agents, terminals, machines }) {
     blocked: [...top.values()].filter((a) => BLOCKED.includes(a.status)).length,
     loading: ms.some((m) => m.layout === "loading"),
     unavailable: ms.filter((m) => m.layout === "unavailable").map((m) => m.name ?? null),
+    ready: ms.filter((m) => m.layout === "ready").map((m) => m.name ?? null),
   };
 }
 
-// recall(known, lists) → { known, recall }
+// recallNow(lists, address) → what a notification due to be recalled gets, by the lists now:
+//   "go": its agent is working or idle, or is judged gone.
+//   "keep": its agent calls the person again (blocked or done): the notification there now is
+//     the one sent for that, and stays.
+//   "wait": its agent is not listed and cannot be judged gone yet: a machine is loading, or the
+//     agent's machine is unavailable.
+export function recallNow(lists, address) {
+  const now = lists.agents.get(address);
+  if (now) return CALM.includes(now.status) ? "go" : "keep";
+  return lists.loading || lists.unavailable.includes(machineOf(address)) ? "wait" : "go";
+}
+
+// recall(known, lists, ready) → { known, recall }
 //   known: what the last call returned as known (a new Map at first). lists: readLists()'s.
+//   ready: the machines whose layout was ready at the last call (none at first).
 //   recall: the addresses whose notification goes: an agent now working or idle that changed
-//     since last seen (its status, or its seq, which Herdr bumps on every change of state, so a
-//     short blocked between two looks counts), and an agent no longer listed. An agent seen for
-//     the first time keeps its notification, so one sent before Herdr started stays while valid.
-//     Nothing is judged gone while a machine is loading, nor an agent of an unavailable machine:
-//     those stay known until they can be judged.
+//     since last seen (its status, or its seq, which Herdr bumps on every change of its 7501
+//     word, so a short blocked between two looks counts; seeing a done agent turns it idle with
+//     the same seq), and an agent judged gone by recallNow. An agent first seen working or idle
+//     goes too when its machine was ready at the last call: it came after the watch started, so
+//     a blocked spell before this look can have left a notification. One first seen on a
+//     machine that was not ready yet keeps its notification, so one sent before Herdr started
+//     stays while valid. An agent not listed that cannot be judged gone yet stays known.
 //   known: the state to pass to the next call.
-export function recall(known, lists) {
+export function recall(known, lists, ready = []) {
   const next = new Map();
   const out = [];
   for (const [address, now] of lists.agents) {
     next.set(address, now);
+    if (!CALM.includes(now.status)) continue;
     const before = known.get(address);
-    if (before && CALM.includes(now.status) && (before.status !== now.status || before.seq !== now.seq)) out.push(address);
+    const changed = before ? before.status !== now.status || before.seq !== now.seq : ready.includes(machineOf(address));
+    if (changed) out.push(address);
   }
   for (const [address, before] of known) {
     if (lists.agents.has(address)) continue;
-    if (lists.loading || lists.unavailable.includes(machineOf(address))) next.set(address, before);
+    if (recallNow(lists, address) === "wait") next.set(address, before);
     else out.push(address);
   }
   return { known: next, recall: out };

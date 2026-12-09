@@ -6,7 +6,7 @@ import { readyState } from "../domain/ready.js";
 import { isFailureName, readFailure, failureNotice } from "../domain/failure.js";
 import { FALLBACK } from "../domain/alert.js";
 import { SEND_LIMIT_SECONDS, STOP_GRACE_SECONDS } from "../domain/notifier.js";
-import { readLists, recall, badgeText, CALM } from "../domain/recall.js";
+import { readLists, recall, recallNow, badgeText } from "../domain/recall.js";
 import { fallbackOf } from "./toast.js";
 
 // How often the ready state is checked again: notifications can be turned off at any time.
@@ -25,6 +25,7 @@ export const RECALL_AGAIN_MS = (SEND_LIMIT_SECONDS + STOP_GRACE_SECONDS + 1) * 1
 export class AgentWatch {
   constructor() {
     this.known = new Map();
+    this.ready = [];
     this.again = new Map();
     this.badge = undefined;
   }
@@ -32,19 +33,23 @@ export class AgentWatch {
   // observe({ agents, terminals, machines }, now) → { recall, badge }
   //   The lists are Herdr's agents(), terminals() and machines(); now is epoch ms.
   //   recall: the addresses whose system notification to remove now, each once. One recalled is
-  //     recalled once more RECALL_AGAIN_MS later, unless its agent calls the person by then.
+  //     recalled once more RECALL_AGAIN_MS later, judged then as recallNow judges it: not when
+  //     its agent calls the person by then, and not before an agent no longer listed can be
+  //     judged gone.
   //   badge: { text } to hand setBadge() (null clears it), or null when it has not changed. The
   //     first look always writes, so a badge left by an earlier copy is put right.
   observe(lists, now) {
     const seen = readLists(lists);
-    const step = recall(this.known, seen);
+    const step = recall(this.known, seen, this.ready);
     this.known = step.known;
+    this.ready = seen.ready;
     const out = new Set(step.recall);
     for (const [address, due] of this.again) {
       if (due > now) continue;
+      const verdict = recallNow(seen, address);
+      if (verdict === "wait") continue;
       this.again.delete(address);
-      const agent = seen.agents.get(address);
-      if (!agent || CALM.includes(agent.status)) out.add(address);
+      if (verdict === "go") out.add(address);
     }
     for (const address of step.recall) this.again.set(address, now + RECALL_AGAIN_MS);
     const text = badgeText(seen.blocked);

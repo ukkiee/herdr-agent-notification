@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkReady, takeFailures, AgentWatch, RECALL_AGAIN_MS } from "./watch.js";
-import { SEND_LIMIT_SECONDS } from "../domain/notifier.js";
+import { SEND_LIMIT_SECONDS, STOP_GRACE_SECONDS } from "../domain/notifier.js";
 import { FALLBACK } from "../domain/alert.js";
 
 const RECORD = JSON.stringify({ notifier: "/A/n", notifierApp: "/A", notifierVersion: "3.1.0", herdrApp: "/h", layout: "git-tools" });
@@ -96,8 +96,8 @@ test("the badge is written at the first look and then only when the count change
 
 test("a recall is made again once a send started before it can no longer land", () => {
   // A toast copy's send may still be running when the agent moves on: the app ends within the
-  // limit, or is killed a grace later.
-  assert.ok(RECALL_AGAIN_MS > SEND_LIMIT_SECONDS * 1000);
+  // limit, or is killed a grace later (notifier.js SEND_SCRIPT).
+  assert.ok(RECALL_AGAIN_MS > (SEND_LIMIT_SECONDS + STOP_GRACE_SECONDS) * 1000);
   const w = new AgentWatch();
   w.observe(live([["t1", "blocked", 1], ["t2", "done", 2]]), 0);
   assert.deepEqual(w.observe(live([["t1", "working", 3]]), 1000).recall.sort(), ["t1", "t2"]);
@@ -112,6 +112,32 @@ test("a recall is not made again for an agent that calls the person once more", 
   assert.deepEqual(w.observe(live([["t1", "idle", 2]]), 10).recall, ["t1"]);
   w.observe(live([["t1", "blocked", 3]]), 20);
   assert.deepEqual(w.observe(live([["t1", "blocked", 3]]), 10 + RECALL_AGAIN_MS).recall, []);
+});
+
+test("a recall made again waits, as the first one does, while an agent no longer listed cannot be judged gone", () => {
+  const imac = (layout) => [{ name: null, layout: "ready" }, { name: "imac-i7", layout }];
+  for (const [name, machines] of [["unavailable", imac("unavailable")], ["loading", imac("loading")]]) {
+    const w = new AgentWatch();
+    w.observe(live([["imac-i7/t11z", "blocked", 1]], imac("ready")), 0);
+    assert.deepEqual(w.observe(live([["imac-i7/t11z", "working", 2]], imac("ready")), 10).recall, ["imac-i7/t11z"]);
+    // Blocked again: its new notification is the one there now.
+    w.observe(live([["imac-i7/t11z", "blocked", 3]], imac("ready")), 20);
+    assert.deepEqual(w.observe(live([], machines), 10 + RECALL_AGAIN_MS).recall, [], name);
+    assert.deepEqual(w.observe(live([], imac("ready")), 30 + RECALL_AGAIN_MS).recall, ["imac-i7/t11z"], `${name}, then ready`);
+  }
+});
+
+test("an agent that comes after the first look is recalled when first seen working or idle", () => {
+  const w = new AgentWatch();
+  w.observe(live([["t1", "working", 1]]), 0);
+  assert.deepEqual(w.observe(live([["t1", "working", 1], ["t2", "working", 4]]), 1).recall, ["t2"]);
+});
+
+test("agents listed once their machine's layout is ready keep their notifications, as after Herdr starts", () => {
+  const w = new AgentWatch();
+  w.observe(live([], [{ name: null, layout: "loading" }]), 0);
+  assert.deepEqual(w.observe(live([["t1", "idle", 1]]), 1).recall, []);
+  assert.deepEqual(w.observe(live([["t1", "idle", 1], ["t2", "idle", 2]]), 2).recall, ["t2"]);
 });
 
 test("each address is recalled once per look", () => {
