@@ -293,8 +293,10 @@ Set up:
    again; in the helper tab, `same "$K/layout-before.json" "$L"` prints `same`.
 6. **The personal layout is set up.** `node install.mjs` prints `check passed`, a line for the
    app (`built from terminal-notifier 3.1.0 with <Herdr.app>'s icon.` or
-   `already the same.`), `N files updated, M already the same.`, the record's line,
+   `already the same.`), `N files updated, M already the same.`, the record's line
+   (ending `written.`, or `already the same.` when steps 4 and 5 wrote the same record),
    `<L>: "toast": "agent-notification" and the watch block "agent-notification-watch" set up.`,
+   the record's line again, ending `written.`, as the record now names the layout, then
    the note about `"Notification grouping"` and `"By Application"`, and `Installed.`;
    `echo $?` prints `0`. A Herdr release prints no `Warning:`. A source build prints
    `Warning: <Herdr.app> is a source build (version 0.0.1), ... herdr-app says '<its version>'. Going on.`
@@ -333,11 +335,13 @@ Set up:
 14. **Looking: no alert.** Show check-a's tab with Herdr in front. Type `working`; within a few
     seconds step 13's notification leaves Notification Center. Then type `blocked`, staying on
     the tab: no system notification, and Notification Center has none from check-a.
-15. **One per agent.** check-a is `blocked` from step 14. Type `working 5 blocked 8 idle` into it
-    and look away: `check-a needs you` arrives and about 8 seconds later is replaced by
-    `check-a finished`, and Notification Center holds one notification for check-a, not two.
+15. **One per agent.** check-a is `blocked` from step 14. Type `working 5 idle 8 blocked` into it
+    and look away: `check-a finished` arrives and about 8 seconds later is replaced by
+    `check-a needs you`, and Notification Center holds one notification for check-a, not two.
     Then type `5 blocked` into check-b and look away: it is a notification of its own and
-    leaves check-a's in place.
+    leaves check-a's in place. The finish comes from `working`, not `blocked`: Herdr shows an
+    agent that goes from `blocked` straight to `idle` as `idle` or `done` depending on what it
+    recorded you have seen, so that finish can be recalled on one Mac and shown on another.
 16. **A real agent.** Start a coding agent in Herdr and give it a task that needs your
     permission; switch away before it asks: its notification shows `<agent> needs you`, and a
     click brings Herdr to it.
