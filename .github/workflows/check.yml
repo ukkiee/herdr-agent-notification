@@ -1,6 +1,7 @@
 # On pushes to main and on pull requests: `bun run check`, the same check run locally (oxlint with
 # warnings failing, then tools/check.mjs). macOS, as on the Macs that use the mod. The runner has no
-# Herdr app, so tools/check.mjs reports `herdr-app check` as skipped.
+# Herdr app, so HERDR_APP_CHECK=skip has tools/check.mjs report `herdr-app check` as skipped; without it
+# the step would fail.
 name: check
 
 on:
@@ -22,3 +23,5 @@ jobs:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
       - run: bun run check
+        env:
+          HERDR_APP_CHECK: skip

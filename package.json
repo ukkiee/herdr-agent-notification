@@ -8,6 +8,7 @@
     "check": "bun run lint && bun tools/check.mjs"
   },
   "devDependencies": {
+    "oxc-parser": "0.162.0",
     "oxlint": "1.95.0"
   }
 }

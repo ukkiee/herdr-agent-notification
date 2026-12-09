@@ -1,6 +1,7 @@
 // Checks what oxlint cannot see in mods/agent-notification: which folders hold modules, that every test
 // sits beside its module, and that every relative import is written in its shortest form and names
-// a file the installed mod holds. The import direction between the folders, bare imports and cycles
+// a file the installed mod holds. Imports are read with oxc-parser, oxlint's parser, so an import
+// later on a line counts and one quoted in a string or comment does not. The import direction between the folders, bare imports and cycles
 // are oxlint's (.oxlintrc.json, bun run lint); its folder rules match the import text, so they hold
 // only while that text is the shortest form checked here.
 import { test } from "node:test";
@@ -8,6 +9,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSync } from "oxc-parser";
 
 const MOD_NAME = "mods/agent-notification";
 const MOD = path.join(path.dirname(path.dirname(fileURLToPath(import.meta.url))), MOD_NAME);
@@ -18,7 +20,9 @@ const FOLDERS = ["core/domain", "core/app", "core/ports", "adapters/in", "adapte
 
 function walk(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    if (entry.name.startsWith(".") || entry.name === "node_modules") return [];
+    // Dot folders are read too: bun test does not collect a test inside one, so the folder rules
+    // below are what catch it.
+    if (entry.name === "node_modules") return [];
     const full = path.join(dir, entry.name);
     return entry.isDirectory() ? walk(full) : [full];
   });
@@ -37,117 +41,55 @@ function folderOf(rel) {
   return FOLDERS.includes(dir) ? dir : null;
 }
 
-// A specifier must be a plain literal: a template with ${} is computed at run time and skipped.
-const PATTERNS = [
-  ["import", /^[ \t]*import\s+[\w$*{}\s,]+?\s*from\s*(["'])([^"'\n]+)\1/gm],
-  ["import", /^[ \t]*export\s+(?:\*(?:\s+as\s+[\w$]+)?|\{[^}]*\})\s*from\s*(["'])([^"'\n]+)\1/gm],
-  ["import", /^[ \t]*import\s*(["'])([^"'\n]+)\1/gm],
-  ["import()", /\bimport\s*\(\s*(["'`])([^"'`$\n]+)\1\s*\)/g],
-  ["new URL", /\bnew\s+URL\s*\(\s*(["'`])([^"'`$\n]+)\1\s*,\s*import\.meta\.url\s*\)/g],
-];
+// The specifier as written when it is a plain string, or a template with no ${}; null when it is
+// computed at run time, which is skipped.
+function literalOf(node) {
+  if (node?.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node?.type === "TemplateLiteral" && node.expressions.length === 0) return node.quasis[0].value.cooked;
+  return null;
+}
 
-// A "/" here starts a regex literal rather than a division.
-const BEFORE_REGEX = new Set([..."(,=:[!&|?{};+-*%<>~^", "return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
+const isImportMetaUrl = (node) =>
+  node?.type === "MemberExpression" && !node.computed && node.property.name === "url" &&
+  node.object.type === "MetaProperty" && node.object.meta.name === "import" && node.object.property.name === "meta";
 
-// Turns every comment into spaces, newlines kept, so prose that quotes an import is not read as one
-// while code after a comment on the same line still is, and line numbers stay right. Strings,
-// templates and regex literals are passed over whole, so a "//" or "/*" inside one is not a comment.
-function withoutComments(source) {
-  const blank = (text) => text.replace(/[^\n]/g, " ");
-  // One entry per open `${`: how many "{" opened inside it are still open.
-  const templates = [];
-  let out = "";
-  let at = 0;
-  let previous = "";
-  const templateFrom = (start) => {
-    let end = start;
-    while (end < source.length) {
-      if (source[end] === "\\") end += 2;
-      else if (source[end] === "`") return end + 1;
-      else if (source[end] === "$" && source[end + 1] === "{") {
-        templates.push(0);
-        previous = "{";
-        return end + 2;
-      } else end += 1;
-    }
-    return source.length;
-  };
-  while (at < source.length) {
-    const char = source[at];
-    const next = source[at + 1];
-    let end = at + 1;
-    if (char === "/" && next === "/") {
-      end = source.indexOf("\n", at);
-      if (end < 0) end = source.length;
-      out += blank(source.slice(at, end));
-      at = end;
-      continue;
-    }
-    if (char === "/" && next === "*") {
-      end = source.indexOf("*/", at + 2);
-      end = end < 0 ? source.length : end + 2;
-      out += blank(source.slice(at, end));
-      at = end;
-      continue;
-    }
-    if (/\s/.test(char)) {
-      out += char;
-      at = end;
-      continue;
-    }
-    const regexMayStart = previous === "" || BEFORE_REGEX.has(previous);
-    previous = "value";
-    if (char === '"' || char === "'") {
-      while (end < source.length && source[end] !== char && source[end] !== "\n") end += source[end] === "\\" ? 2 : 1;
-      end = Math.min(end + 1, source.length);
-    } else if (char === "`") {
-      end = templateFrom(at + 1);
-    } else if (char === "}" && templates.length > 0 && templates.at(-1) === 0) {
-      templates.pop();
-      end = templateFrom(at + 1);
-    } else if (char === "/" && regexMayStart) {
-      let inClass = false;
-      while (end < source.length && source[end] !== "\n" && (inClass || source[end] !== "/")) {
-        if (source[end] === "\\") end += 1;
-        else if (source[end] === "[") inClass = true;
-        else if (source[end] === "]") inClass = false;
-        end += 1;
-      }
-      end += 1;
-      while (end < source.length && /[a-z]/i.test(source[end])) end += 1;
-    } else if (/[\w$]/.test(char)) {
-      while (end < source.length && /[\w$]/.test(source[end])) end += 1;
-      previous = source.slice(at, end);
-    } else {
-      if (char === "{" && templates.length > 0) templates[templates.length - 1] += 1;
-      if (char === "}" && templates.length > 0) templates[templates.length - 1] -= 1;
-      previous = char;
-    }
-    out += source.slice(at, end);
-    at = end;
+// Every specifier in the tree: import and export ... from, import(), and new URL(x, import.meta.url).
+function specifiersIn(node, found) {
+  if (Array.isArray(node)) {
+    for (const child of node) specifiersIn(child, found);
+    return found;
   }
-  return out;
+  if (!node || typeof node !== "object") return found;
+  if (node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" || node.type === "ExportAllDeclaration") {
+    if (node.source) found.push({ kind: "import", node: node.source });
+  } else if (node.type === "ImportExpression") {
+    found.push({ kind: "import()", node: node.source });
+  } else if (node.type === "NewExpression" && node.callee.type === "Identifier" && node.callee.name === "URL" && isImportMetaUrl(node.arguments[1])) {
+    found.push({ kind: "new URL", node: node.arguments[0] });
+  }
+  for (const [key, value] of Object.entries(node)) if (key !== "type" && value && typeof value === "object") specifiersIn(value, found);
+  return found;
 }
 
-function importsOf(rel) {
-  return importsIn(rel, fs.readFileSync(path.join(MOD, rel), "utf8"));
-}
-
+// A file that does not parse yields its parse errors and no imports, so the caller can fail on it.
 function importsIn(rel, source) {
-  const code = withoutComments(source);
-  return PATTERNS.flatMap(([kind, pattern]) =>
-    [...code.matchAll(pattern)].map((match) => {
-      const spec = match[2];
-      const line = code.slice(0, match.index).split("\n").length;
-      // new URL("x.json", import.meta.url) is relative even without "./".
-      const relative = kind === "new URL" ? !/^[a-z][\w+.-]*:/i.test(spec) : spec.startsWith("./") || spec.startsWith("../");
-      const target = relative ? path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)) : null;
-      return { rel, spec, relative, target, where: `${MOD_NAME}/${rel}:${line} ${kind} "${spec}"` };
-    }),
-  );
+  const { program, errors } = parseSync(rel, source, { sourceType: "module", lang: "js" });
+  if (errors.length > 0) return { imports: [], errors: errors.map((error) => `${MOD_NAME}/${rel}: ${error.message}`) };
+  const imports = specifiersIn(program, []).flatMap(({ kind, node }) => {
+    const spec = literalOf(node);
+    if (spec === null) return [];
+    // node.start counts UTF-16 units, as String.prototype.slice does.
+    const line = source.slice(0, node.start).split("\n").length;
+    // new URL("x.json", import.meta.url) is relative even without "./".
+    const relative = kind === "new URL" ? !/^[a-z][\w+.-]*:/i.test(spec) : spec.startsWith("./") || spec.startsWith("../");
+    const target = relative ? path.posix.normalize(path.posix.join(path.posix.dirname(rel), spec)) : null;
+    return [{ rel, spec, relative, target, kind, line, where: `${MOD_NAME}/${rel}:${line} ${kind} "${spec}"` }];
+  });
+  return { imports, errors: [] };
 }
 
-const relativeImports = scripts.flatMap(importsOf).filter((found) => found.relative);
+const read = scripts.map((rel) => importsIn(rel, fs.readFileSync(path.join(MOD, rel), "utf8")));
+const relativeImports = read.flatMap(({ imports }) => imports).filter((found) => found.relative);
 
 // The shortest way to write a relative specifier: "./" or "../" only at the start, no "a/.." and
 // no "//". A new URL path may also start bare ("extensions.json").
@@ -173,27 +115,32 @@ function failWith(rule, problems) {
   assert.fail(`${rule}: ${problems.join("\n")}\n(${problems.length} in all)`);
 }
 
-// Every problem with where a file sits, for a list of paths relative to the mod root.
+// Every problem with where a file sits, for a list of paths relative to the mod root, as
+// { kind, file } plus what the message needs. The tests compare these; describe() words them.
 function folderProblems(list) {
   const set = new Set(list);
   const problems = [];
   for (const rel of scriptsOf(list)) {
     if (isTest(rel)) {
       const module = rel.replace(/\.test\.mjs$/, ".js");
-      if (!set.has(module)) problems.push(`${MOD_NAME}/${rel} has no ${module} beside it`);
+      if (!set.has(module)) problems.push({ kind: "test-without-module", file: rel, module });
     } else if (rel.endsWith(".mjs")) {
-      problems.push(`${MOD_NAME}/${rel} is an .mjs that is not a test; Herdr loads the mod's modules as .js`);
+      problems.push({ kind: "mjs-module", file: rel });
     } else if (!folderOf(rel)) {
       const dir = path.posix.dirname(rel);
-      problems.push(
-        dir === "."
-          ? `${MOD_NAME}/${rel} is at the mod root, which holds only ${ROOT_FILES.join(", ")}`
-          : `${MOD_NAME}/${rel} is in ${dir}/, which is not one of ${FOLDERS.join(", ")}`,
-      );
+      problems.push(dir === "." ? { kind: "module-at-root", file: rel } : { kind: "module-outside-folders", file: rel, folder: dir });
     }
   }
   return problems;
 }
+
+const FOLDER_MESSAGES = {
+  "test-without-module": ({ file, module }) => `${MOD_NAME}/${file} has no ${module} beside it`,
+  "mjs-module": ({ file }) => `${MOD_NAME}/${file} is an .mjs that is not a test; Herdr loads the mod's modules as .js`,
+  "module-at-root": ({ file }) => `${MOD_NAME}/${file} is at the mod root, which holds only ${ROOT_FILES.join(", ")}`,
+  "module-outside-folders": ({ file, folder }) => `${MOD_NAME}/${file} is in ${folder}/, which is not one of ${FOLDERS.join(", ")}`,
+};
+const describe = (problem) => FOLDER_MESSAGES[problem.kind](problem);
 
 test("the scan read the mod, so the checks below cannot pass on nothing", () => {
   assert.ok(fileSet.has("mod.json"), `no mod.json found under ${MOD}`);
@@ -201,18 +148,37 @@ test("the scan read the mod, so the checks below cannot pass on nothing", () => 
 });
 
 test("every module sits in an allowed folder and every test beside its module", () => {
-  failWith("folders", folderProblems(files));
+  failWith("folders", folderProblems(files).map(describe));
 });
 
 test("the folder rules catch a test away from its module and a module outside the allowed folders", () => {
   const allowed = ["main.js", "mod.json", "core/domain/alert.js", "core/domain/alert.test.mjs", "adapters/out/notifier.js"];
   assert.deepEqual(folderProblems(allowed), []);
-  assert.deepEqual(folderProblems([...allowed, "core/app/watch.test.mjs", "lib/util.js", "helper.js", "core/domain/build.mjs"]), [
-    `${MOD_NAME}/core/app/watch.test.mjs has no core/app/watch.js beside it`,
-    `${MOD_NAME}/lib/util.js is in lib/, which is not one of ${FOLDERS.join(", ")}`,
-    `${MOD_NAME}/helper.js is at the mod root, which holds only main.js`,
-    `${MOD_NAME}/core/domain/build.mjs is an .mjs that is not a test; Herdr loads the mod's modules as .js`,
+  const found = folderProblems([
+    ...allowed,
+    "core/app/watch.test.mjs",
+    "lib/util.js",
+    "helper.js",
+    "core/domain/build.mjs",
+    ".internal/util.js",
+    ".internal/orphan.test.mjs",
   ]);
+  assert.deepEqual(
+    found.map(({ kind, file }) => ({ kind, file })),
+    [
+      { kind: "test-without-module", file: "core/app/watch.test.mjs" },
+      { kind: "module-outside-folders", file: "lib/util.js" },
+      { kind: "module-at-root", file: "helper.js" },
+      { kind: "mjs-module", file: "core/domain/build.mjs" },
+      { kind: "module-outside-folders", file: ".internal/util.js" },
+      { kind: "test-without-module", file: ".internal/orphan.test.mjs" },
+    ],
+  );
+  for (const problem of found) assert.ok(describe(problem).includes(problem.file), `no file in the message for ${problem.kind}`);
+});
+
+test("every module parses, so no import goes unread", () => {
+  failWith("parse", read.flatMap(({ errors }) => errors));
 });
 
 test("every relative import and new URL points at a file that exists", () => {
@@ -252,30 +218,40 @@ test("the shortest form keeps short paths and rewrites the long ways round", () 
   assert.equal(leavesMod("main.js", "../install.mjs"), true);
 });
 
-test("the import reader reads code after a comment and not imports quoted in comments", () => {
-  const read = (source) => importsIn("core/domain/x.js", source).map(({ spec, where }) => `${spec}@${where.split(":")[1].split(" ")[0]}`).sort();
+test("the import reader reads every import in the code and none quoted in strings or comments", () => {
+  const read = (source) => {
+    const { imports, errors } = importsIn("core/domain/x.js", source);
+    assert.deepEqual(errors, []);
+    return imports.map(({ kind, spec, line }) => `${kind} ${spec}@${line}`).sort();
+  };
   const source = [
-    '/* note */ import "./a.js";',
+    'export const first = 1; import "./missing.js";',
+    'const guide = \'import "./guide.js";\';',
+    "const example = `import(\"./example.js\")`;",
+    "/* note */ import \"./a.js\";",
     'export { b } /* c */ from "./b.js";',
+    'export * from "./c.js";',
     '// import "./quoted-line.js";',
     "/*",
     ' * import d from "./quoted-block.js";',
     " */",
-    'const s = "/* not a comment";',
-    'import "./after-string.js";',
-    "const r = /[\"'/]/g;",
-    'import "./after-regex.js";',
-    "const t = `${\"}\"} // ${{ a: `/*` }.a}`;",
-    'import "./after-template.js";',
-    "const half = 4 / 2; // a division, then a comment",
-    'import "./after-division.js";',
+    'const lazy = () => import("./lazy.js");',
+    "const computed = (name) => import(`./${name}.js`);",
+    'const data = new URL("extensions.json", import.meta.url);',
+    'const page = new URL("./page.html", "https://example.com/");',
   ].join("\n");
   assert.deepEqual(read(source), [
-    "./a.js@1",
-    "./after-division.js@14",
-    "./after-regex.js@10",
-    "./after-string.js@8",
-    "./after-template.js@12",
-    "./b.js@2",
+    "import ./a.js@4",
+    "import ./b.js@5",
+    "import ./c.js@6",
+    "import ./missing.js@1",
+    "import() ./lazy.js@11",
+    "new URL extensions.json@13",
   ]);
+});
+
+test("a file that does not parse is reported, not read as having no imports", () => {
+  const { imports, errors } = importsIn("core/domain/x.js", 'import "./a.js"; const = ;');
+  assert.deepEqual(imports, []);
+  assert.equal(errors.length > 0, true);
 });

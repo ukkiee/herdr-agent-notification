@@ -15,8 +15,8 @@ A Herdr mod that sends Herdr's agent alerts (an agent needs you, or finished whi
   - `core/` (`domain/`, `app/`, `ports/`) holds the decisions, `adapters/in/` the screens, `adapters/out/` the Herdr API calls and the notification app; `main.js` and `mod.json` sit at the mod root.
   - Imports go `adapters/in` → `core` ← `adapters/out`. Lint fails a `core/` import of `herdr`, `gpui-*` or `adapters/`, an import of `main.js` and an import cycle.
   - `tools/mod-folders.test.mjs` fails a module outside the allowed folders, a test away from its module and a relative import that names no file. A test sits beside its module.
-- Lint: `bun run lint` (oxlint, warnings fail; rules in `.oxlintrc.json`, including the QuickJS limits for mod code). `bun install` once first: oxlint is the repo's only dependency, a dev one.
-- Full offline check: `bun tools/check.mjs` (every `*.test.mjs`, then `herdr-app check mods/agent-notification`, skipped when `herdr-app` is not on PATH). `bun run check` runs the lint first; CI runs `bun run check` on macOS.
+- Lint: `bun run lint` (oxlint, warnings fail; rules in `.oxlintrc.json`, including the QuickJS limits for mod code). `bun install` once first: the repo's only dependencies are dev ones, oxlint and oxc-parser (which `tools/mod-folders.test.mjs` reads imports with).
+- Full offline check: `bun tools/check.mjs` (every `*.test.mjs`, then `herdr-app check mods/agent-notification`). A missing or non-executable `herdr-app` fails the check; `HERDR_APP_CHECK=skip` reports that step as skipped, and any other value is refused before a step runs. `bun run check` runs the lint first; CI runs `bun run check` on macOS with `HERDR_APP_CHECK=skip`.
 
 ## Agent skills
 
