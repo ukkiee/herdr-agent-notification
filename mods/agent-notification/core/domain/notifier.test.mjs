@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { spawnSync } from "node:child_process";
-import { sendArgs, removeArgs, shown, clickCommand, sendCommand, SEND_LIMIT_SECONDS } from "./notifier.js";
+import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
+import { sendArgs, removeArgs, shown, clickCommand, sendCommand } from "./notifier.js";
+import { isFailureName, readFailure } from "./failure.js";
 
 test("an agent alert goes to the app as title, message, group, click and activate, with no sound", () => {
   assert.deepEqual(sendArgs({ title: "Claude Code needs you", body: "mfe / 1", terminal: "t6wk", herdrApp: "/Users/u/.local/bin/herdr-app" }), [
@@ -38,8 +40,12 @@ test("the click command reaches herdr-app as the same words, through /bin/sh -c 
     const herdrApp = `${at}/it's here/herdr-app`;
     fs.mkdirSync(path.dirname(herdrApp));
     put(herdrApp, '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done\n');
-    for (const terminal of ["t6wk", "imac-i7/t11z", "it's; rm -rf ~ $HOME `x`", "a b"]) {
+    // Each way out of the quotes would make a marker file: the test touches nothing outside `at`.
+    const marker = `${at}/pwned`;
+    const escapes = [`it's; touch '${marker}'`, `\`touch '${marker}'\``, `$(touch '${marker}')`, `"; touch '${marker}'; "`];
+    for (const terminal of ["t6wk", "imac-i7/t11z", ...escapes, "a b"]) {
       const r = spawnSync("/bin/sh", ["-c", clickCommand(herdrApp, terminal)], { encoding: "utf8" });
+      assert.equal(fs.existsSync(marker), false, `the shell ran part of ${JSON.stringify(terminal)}`);
       assert.equal(r.status, 0, r.stderr);
       assert.deepEqual(r.stdout.split("\n").slice(0, -1), ["do", "agent.focus", "--terminal", terminal]);
     }
@@ -74,7 +80,8 @@ test("an app that exits non-zero leaves one record with its code and the alert",
   const alert = JSON.stringify({ title: '[x] "it\'s" $HOME; %s', body: "a / b", terminal: "imac-i7/t11z", level: "error" });
   const s = sendWith({ code: 3, alert });
   try {
-    assert.deepEqual(s.failed, ["1-o7.json"], "one record, no hidden file left");
+    assert.equal(s.failed.length, 1, "one record, no hidden file left");
+    assert.ok(isFailureName(s.failed[0]), "one the watch copy takes");
     assert.deepEqual(JSON.parse(s.record), { reason: "exit", code: 3, alert: JSON.parse(alert) });
   } finally { fs.rmSync(s.at, { recursive: true, force: true }); }
 });
@@ -96,7 +103,33 @@ test("an app that ends just inside the limit is not a timeout", () => {
   } finally { fs.rmSync(s.at, { recursive: true, force: true }); }
 });
 
-test("the limit is 5 seconds", () => {
-  assert.equal(SEND_LIMIT_SECONDS, 5);
-  assert.equal(sendCommand({ notifier: "/n", args: [], failedDir: "/f", name: "x.json", alert: "{}" }).args[4], "5");
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test("an app that ignores TERM still leaves its timeout record at 5 s, though the shell is killed then, and is stopped", { timeout: 15000 }, async () => {
+  const at = dir();
+  let pid = null;
+  try {
+    // A hung app that ignores TERM. Short sleeps, so that KILL leaves nothing running for long.
+    const app = `${at}/notifier`;
+    put(app, `#!/bin/sh\ntrap '' TERM\necho $$ > '${at}/pid'\nwhile :; do sleep 0.1; done\n`);
+    const alert = { title: "Codex finished", body: "a / b", terminal: "t2", level: "info" };
+    const { command, args } = sendCommand({ notifier: app, args: ["-title", "\\t"], failedDir: `${at}/failed`, name: "r.json", alert: JSON.stringify(alert) });
+    const started = Date.now();
+    const shell = spawn(command, args, { stdio: "ignore" });
+    const records = () => (fs.existsSync(`${at}/failed`) ? fs.readdirSync(`${at}/failed`).filter(isFailureName) : []);
+    while (records().length === 0 && Date.now() - started < 8000) await sleep(50);
+    const ms = Date.now() - started;
+    // Herdr's exec kills only the shell once its own timeout passes.
+    shell.kill("SIGKILL");
+    if (fs.existsSync(`${at}/pid`)) pid = Number(fs.readFileSync(`${at}/pid`, "utf8"));
+    assert.equal(records().length, 1, `no record after ${ms} ms`);
+    assert.ok(ms >= 4900 && ms < 6000, `the record came after ${ms} ms`);
+    assert.deepEqual(readFailure(fs.readFileSync(`${at}/failed/${records()[0]}`, "utf8")), { failure: { reason: "timeout", code: null, alert } });
+    const until = Date.now() + 3000;
+    while (alive(pid) && Date.now() < until) await sleep(50);
+    assert.equal(alive(pid), false, "the app was stopped with KILL");
+  } finally {
+    if (pid !== null && alive(pid)) process.kill(pid, "SIGKILL");
+    fs.rmSync(at, { recursive: true, force: true });
+  }
 });

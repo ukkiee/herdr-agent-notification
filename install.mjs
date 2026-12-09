@@ -345,83 +345,129 @@ export function onPath(fs, pathVar, name) {
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
-// Every node in a layout tree with the id `id`: children, floating blocks and stack headers
-// included, as Herdr requires ids to be unique across all of them.
+// Every node in a layout tree with the id `id`, walked as Herdr's layout.rs reads one: a node's
+// "children" and its "floating" blocks. A block's content (a mod's props included) and the root's
+// options are data, not nodes, whatever they hold.
 function nodesWithId(node, id, found = []) {
-  if (Array.isArray(node)) {
-    for (const child of node) nodesWithId(child, id, found);
-  } else if (isObject(node)) {
-    if (node.id === id) found.push(node);
-    for (const [key, value] of Object.entries(node)) if (key !== "options") nodesWithId(value, id, found);
+  if (!isObject(node)) return found;
+  if (node.id === id) found.push(node);
+  for (const key of ["children", "floating"]) {
+    if (Array.isArray(node[key])) for (const child of node[key]) nodesWithId(child, id, found);
   }
   return found;
 }
 
 // setUpLayout(text) → what setting up the layout file's `text` takes:
 //   { text }: the layout with "toast": "agent-notification" and the watch block added to the
-//   root's children, whichever was missing. { already: true }: both are there. { refused }:
-//   left as it is, and why: not a JSON object, another "toast" mod, a node with the watch
-//   block's id that is not the watch block, or a root that holds no children.
+//   root's children, whichever was missing, and a hidden watch block shown, as a hidden block
+//   never starts (Phase 0, P0-6). { already: true }: all of that is there. { refused }: left as
+//   it is, and why: not a JSON object, another "toast" mod, a node with the watch block's id
+//   that is not the watch block, or a root that holds no children. "toast": null is no toast
+//   mod, as Herdr reads it.
 export function setUpLayout(text) {
   let layout;
   try { layout = JSON.parse(text); } catch (error) { return { refused: `is not valid JSON (${error.message})` }; }
   if (!isObject(layout)) return { refused: "is not a JSON object" };
-  if (layout.toast !== undefined && layout.toast !== TOAST_MOD) return { refused: `already has "toast": ${JSON.stringify(layout.toast)}` };
+  if (layout.toast !== undefined && layout.toast !== null && layout.toast !== TOAST_MOD) return { refused: `already has "toast": ${JSON.stringify(layout.toast)}` };
   const watch = nodesWithId(layout, WATCH_ID);
   // Herdr may write the block back with fields of its own (a saved size), so only what makes it
   // the watch block is compared.
   const ours = (node) => node.type === "block" && node.content?.mod === TOAST_MOD && isWatch(node.content?.props);
   if (!watch.every(ours)) return { refused: `has a node "${WATCH_ID}" that is not the watch block` };
-  if (watch.length > 0 && layout.toast === TOAST_MOD) return { already: true };
+  const hidden = watch.filter((node) => node.hidden === true);
+  if (watch.length > 0 && hidden.length === 0 && layout.toast === TOAST_MOD) return { already: true };
   if (watch.length === 0 && (!["row", "column"].includes(layout.type) || !Array.isArray(layout.children))) {
     return { refused: `has a root of type ${JSON.stringify(layout.type)}, where the watch block cannot go` };
   }
+  for (const node of hidden) delete node.hidden;
   const next = { ...layout, toast: TOAST_MOD };
   if (watch.length === 0) next.children = [...layout.children, watchBlock()];
   return { text: JSON.stringify(next, null, 2) + "\n" };
 }
 
-// layoutInUse(run, herdrApp) → the name of the layout the open window shows, or null when no
-// window answers. `herdr-app status` prints JSON with the name under "layout".
+// layoutInUse(run, herdrApp) → { name } of the layout the open window shows, { none: true } when
+// no window answers (status exits non-zero), or { unreadable } holding what status printed when
+// that is not JSON naming a layout. `herdr-app status` prints JSON with the name under "layout".
 function layoutInUse(run, herdrApp) {
   const r = run(herdrApp, ["status"], "captured");
-  if (r.code !== 0) return null;
+  if (r.code !== 0) return { none: true };
   let status;
-  try { status = JSON.parse(r.stdout); } catch { return null; }
-  return isObject(status) && typeof status.layout === "string" && status.layout !== "" ? status.layout : null;
+  try { status = JSON.parse(r.stdout); } catch { return { unreadable: r.stdout }; }
+  return isObject(status) && typeof status.layout === "string" && status.layout !== "" ? { name: status.layout } : { unreadable: r.stdout };
 }
 
-// planLayout({ fs, run, herdrApp, home }) → { name, file, text } to write (text null when it is
-//   already set up), or { note } saying why no layout is set up. Reads only.
+const manualSetUp = () => `set its "toast" to "${TOAST_MOD}" and add ${JSON.stringify(watchBlock())} to its root's "children"`;
+
+// isFileAt(fs, p) → whether a file is at `p`, a link followed to it: a personal layout may be a
+//   link into a dotfiles folder. Errors other than "nothing there" throw.
+function isFileAt(fs, p) {
+  try { return fs.statSync(p).isFile(); }
+  catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
+    throw error;
+  }
+}
+
+// planLayout({ fs, run, herdrApp, home }) → { name, file } of the personal layout to set up,
+//   { note } saying why no layout is set up, or { stop } when `herdr-app status` answered with
+//   something it cannot read. Reads only, and not the layout file: setUpLayoutFile reads it
+//   right before it writes.
 function planLayout({ fs, run, herdrApp, home }) {
-  const manual = `set its "toast" to "${TOAST_MOD}" and add ${JSON.stringify(watchBlock())} to its root's "children"`;
-  const name = layoutInUse(run, herdrApp);
-  if (name === null) return { note: "Note: no Herdr window answered `herdr-app status`, so no layout was set up. Open Herdr, then run this again." };
+  const status = layoutInUse(run, herdrApp);
+  if (status.unreadable !== undefined) {
+    const said = status.unreadable.trim().slice(0, 200);
+    return { stop: `\`${herdrApp} status\` answered with something that is not JSON naming a layout (${said ? JSON.stringify(said) : "nothing"}), so no layout was set up. Check that herdr-app matches the Herdr app, then run this again.` };
+  }
+  if (status.none) return { note: "Note: no Herdr window answered `herdr-app status`, so no layout was set up. Open Herdr, then run this again." };
+  const { name } = status;
   if (SHIPPED.includes(name)) {
     return { note: `Note: the layout in use, '${name}', is one Herdr ships and is left as it is. Clone it, then run this again: herdr-app do layout.clone --name ${name}` };
   }
   const file = `${home}/layouts/${name}.json`;
-  if (name.includes("/") || name === "." || name === ".." || kind(fs, file) !== "file") {
-    return { note: `Note: the layout in use, '${name}', has no file ${file}, so no layout was set up. To get agent alerts as notifications, ${manual}.` };
+  if (name.includes("/") || name === "." || name === ".." || !isFileAt(fs, file)) {
+    return { note: `Note: the layout in use, '${name}', has no file ${file}, so no layout was set up. To get agent alerts as notifications, ${manualSetUp()}.` };
   }
-  const plan = setUpLayout(fs.readFileSync(file, "utf8"));
-  if (plan.refused) return { note: `Note: ${file} ${plan.refused}, so it was left as it is. To get agent alerts as notifications, ${manual}.` };
-  return { name, file, text: plan.already ? null : plan.text };
+  return { name, file };
 }
 
-// writeLayout(fs, file, text, pid): `text` goes beside the layout's real file (a link is
-// followed), with its permissions, and is renamed over it: Herdr reloads a layout on each
-// change and never sees half of one.
-function writeLayout(fs, file, text, pid) {
+// How many times setUpLayoutFile reads the layout again when it changed before the write.
+const LAYOUT_TRIES = 3;
+
+// setUpLayoutFile(fs, file, pid) → { written: true }, { already: true }, or { note } saying why
+//   it was left as it is. Herdr and the person write layout files too, so the file is read, set
+//   up and written only if it still holds what was read (writeLayout); when it changed, the new
+//   text is decided on again. Throws as fs does.
+function setUpLayoutFile(fs, file, pid) {
+  for (let n = 0; n < LAYOUT_TRIES; n++) {
+    const read = fs.readFileSync(file, "utf8");
+    const plan = setUpLayout(read);
+    if (plan.refused) return { note: `Note: ${file} ${plan.refused}, so it was left as it is. To get agent alerts as notifications, ${manualSetUp()}.` };
+    if (plan.already) return { already: true };
+    if (writeLayout(fs, file, plan.text, read, pid)) return { written: true };
+  }
+  return { note: `Note: ${file} changed each time it was about to be written, so it was left as it is. Run this again.` };
+}
+
+// writeLayout(fs, file, text, read, pid) → whether it wrote. `text` goes beside the layout's
+//   real file (a link is followed and kept), with its permissions, and is renamed over it: Herdr
+//   reloads a layout on each change and never sees half of one. When the file no longer holds
+//   `read`, the text it was made from, nothing is written. A write in the moment between that
+//   check and the rename is still lost: a file has no lock that Herdr honors.
+function writeLayout(fs, file, text, read, pid) {
   const target = fs.realpathSync(file), folder = dirname(target);
   const temp = writeBeside(fs, folder, target.slice(folder.length + 1), pid, text);
   try {
     fs.chmodSync(temp, fs.statSync(target).mode & 0o7777);
+    if (fs.readFileSync(target, "utf8") !== read) {
+      fs.unlinkSync(temp);
+      return false;
+    }
     fs.renameSync(temp, target);
   } catch (error) {
     try { fs.unlinkSync(temp); } catch {}
     throw error;
   }
+  return true;
 }
 
 // buildNotifier({ fs, run, zip, icon, stage }) → the path of the built app inside `stage`.
@@ -643,32 +689,50 @@ export async function install({ args = [], fs, run, find, download, platform, he
   catch (error) { layout = { note: `Note: cannot read the layout in use: ${error.message}. No layout was set up.` }; }
 
   // Before the layout, as the mod reads its paths from the record: until it is written, the mod
-  // sends nothing. Its layout is the one set up now, else the one an earlier run set up.
+  // sends nothing. It names the layout an earlier run set up until the one set up now is
+  // written: a write that fails leaves the layout as it was, and the record says so.
   const record = `${home}/${RECORD}`;
-  try {
-    const earlier = kind(fs, record) === "file" ? readRecord(fs.readFileSync(record, "utf8")).record?.layout ?? null : null;
+  let recorded;
+  const putRecord = (layoutName) => {
     const text = installRecord({
       notifier: `${app}/Contents/MacOS/${NOTIFIER.executable}`,
       notifierApp: app,
       notifierVersion: notifier.version,
       herdrApp,
-      layout: layout.name ?? earlier,
+      layout: layoutName,
     });
     log(`${record}: ${writeRecord(fs, record, text, pid) ? "written" : "already the same"}.`);
-  } catch (error) {
+    recorded = layoutName;
+  };
+  try { putRecord(kind(fs, record) === "file" ? readRecord(fs.readFileSync(record, "utf8")).record?.layout ?? null : null); }
+  catch (error) {
     warn(`Cannot write ${record}: ${error.message}.`);
     return 1;
   }
 
+  if (layout.stop) {
+    warn(layout.stop);
+    return 1;
+  }
   if (layout.note) log(layout.note);
-  else if (layout.text === null) log(`${layout.file}: already set up.`);
   else {
-    try { writeLayout(fs, layout.file, layout.text, pid); }
+    let done;
+    try { done = setUpLayoutFile(fs, layout.file, pid); }
     catch (error) {
-      warn(`Cannot write ${layout.file}: ${error.message}. It was left as it is.`);
+      warn(`Cannot set up ${layout.file}: ${error.message}. It was left as it is.`);
       return 1;
     }
-    log(`${layout.file}: "toast": "${TOAST_MOD}" and the watch block "${WATCH_ID}" set up.`);
+    if (done.note) log(done.note);
+    else {
+      log(done.written ? `${layout.file}: "toast": "${TOAST_MOD}" and the watch block "${WATCH_ID}" set up.` : `${layout.file}: already set up.`);
+      if (recorded !== layout.name) {
+        try { putRecord(layout.name); }
+        catch (error) {
+          warn(`Cannot write ${record}: ${error.message}.`);
+          return 1;
+        }
+      }
+    }
   }
 
   log("");

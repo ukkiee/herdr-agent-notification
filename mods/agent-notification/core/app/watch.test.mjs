@@ -24,15 +24,19 @@ test("an app exec cannot start is app-missing", async () => {
   assert.deepEqual(r.state, { ok: false, reason: "app-missing", checkedAt: 1 });
 });
 
-// A failure folder in memory, as the watch copy's ports see it.
+// A failure folder in memory, as the watch copy's ports see it, and a show() that keeps what it
+// was given. events: each removal and each show, in the order they came.
 function folder(files) {
-  const removed = [];
+  const removed = [], shown = [], events = [];
   return {
     removed,
+    shown,
+    events,
     files,
     list: async () => Object.keys(files),
     read: async (name) => { if (!(name in files)) throw new Error("ENOENT"); return files[name]; },
-    remove: async (name) => { if (!(name in files)) throw new Error("ENOENT"); delete files[name]; removed.push(name); },
+    remove: async (name) => { if (!(name in files)) throw new Error("ENOENT"); delete files[name]; removed.push(name); events.push(`remove ${name}`); },
+    show: (spec) => { shown.push(spec); events.push(`show ${spec.title}`); },
   };
 }
 
@@ -42,22 +46,32 @@ test("each failure record is removed and shown once in the window as a fallback 
     "1-o8.json": '{"reason":"exit","code":3,"alert":{"title":"Claude Code needs you","body":"mfe / 1","terminal":"imac-i7/t11z","level":"error"}}',
     ".3-o10.json.tmp": "{",
   });
-  const shown = await takeFailures(f);
-  assert.deepEqual(shown, [
+  await takeFailures(f);
+  assert.deepEqual(f.shown, [
     { title: "Claude Code needs you", body: "mfe / 1", level: "error", action: { name: "agent.focus", args: { terminal: "imac-i7/t11z" } }, [FALLBACK]: { notice: "Notifications are off or not yet allowed: System Settings › Notifications › Herdr Notification." } },
     { title: "Codex finished", level: "info", action: { name: "agent.focus", args: { terminal: "t2" } }, [FALLBACK]: { notice: "Herdr Notification did not answer within 5 s." } },
   ]);
   assert.deepEqual(f.removed, ["1-o8.json", "2-o9.json"]);
   assert.deepEqual(Object.keys(f.files), [".3-o10.json.tmp"], "a record still being written stays");
-  assert.deepEqual(await takeFailures(f), [], "nothing is shown twice");
+  await takeFailures(f);
+  assert.equal(f.shown.length, 2, "nothing is shown twice");
+});
+
+test("each record is shown as soon as it is removed, before the next one is taken", async () => {
+  const f = folder({
+    "1-o8.json": '{"reason":"exit","code":3,"alert":{"title":"first","terminal":"t1"}}',
+    "2-o9.json": '{"reason":"exit","code":3,"alert":{"title":"second","terminal":"t2"}}',
+  });
+  await takeFailures(f);
+  assert.deepEqual(f.events, ["remove 1-o8.json", "show first", "remove 2-o9.json", "show second"]);
 });
 
 test("a record another copy took first is not shown; one that cannot be read is shown as a lost alert", async () => {
   const f = folder({ "1-o1.json": "not json", "2-o2.json": '{"reason":"exit","code":1,"alert":{"title":"t","terminal":"t1"}}' });
   const remove = f.remove;
   f.remove = async (name) => { if (name === "2-o2.json") throw new Error("ENOENT"); return remove(name); };
-  const shown = await takeFailures(f);
-  assert.equal(shown.length, 1);
-  assert.equal(shown[0].title, "An agent alert was not sent");
-  assert.ok(shown[0][FALLBACK].notice);
+  await takeFailures(f);
+  assert.equal(f.shown.length, 1);
+  assert.equal(f.shown[0].title, "An agent alert was not sent");
+  assert.ok(f.shown[0][FALLBACK].notice);
 });

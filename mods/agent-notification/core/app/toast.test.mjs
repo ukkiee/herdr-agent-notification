@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { openToast, fallbackOf } from "./toast.js";
 import { FALLBACK } from "../domain/alert.js";
+import { FAILED, isFailureName, readFailure } from "../domain/failure.js";
 
 // Props as Herdr 0.1.21 gives them (Phase 0, P0-1).
 const blocked = { title: "Claude Code needs you", body: "mfe / 1", level: "error", action: { name: "agent.focus", args: { terminal: "imac-i7/t11z" } }, overlay: "o105" };
@@ -9,18 +14,30 @@ const general = { title: "Saved", body: "notes.md", level: "success", timeout: 4
 const ready = { ok: true, checkedAt: 1, notifier: "/A/H N.app/Contents/MacOS/terminal-notifier", herdrApp: "/u/.local/bin/herdr-app" };
 const open = (props, state = ready) => openToast({ props, ready: state, appHome: "/u/.config/herdr-app", now: 1796802334908 });
 
-test("an agent alert with the app ready is sent: closed at once, then the shell command with the app's arguments", () => {
-  const plan = open(blocked);
-  assert.equal(plan.kind, "send");
-  assert.equal(plan.overlay, "o105");
-  assert.equal(plan.command, "/bin/sh");
-  const [flag, , argv0, notifier, limit, failedDir, name, alert, ...args] = plan.args;
-  assert.deepEqual([flag, argv0, notifier, limit, failedDir, name], ["-c", "sh", ready.notifier, "5", "/u/.config/herdr-app/data/agent-notification/failed", "1796802334908-o105.json"]);
-  assert.deepEqual(JSON.parse(alert), { title: "Claude Code needs you", body: "mfe / 1", terminal: "imac-i7/t11z", level: "error" });
-  assert.deepEqual(args, [
-    "-title", "\\Claude Code needs you", "-message", "\\mfe / 1", "-group", "agent-notification:imac-i7/t11z",
-    "-execute", "'/u/.local/bin/herdr-app' do agent.focus --terminal 'imac-i7/t11z'", "-activate", "dev.herdr.app",
-  ]);
+test("an agent alert with the app ready is sent: closed at once, then the app gets its arguments, and a failure leaves its record where the watch copy reads", () => {
+  const at = fs.realpathSync(fs.mkdtempSync(path.join(tmpdir(), "an-toast-")));
+  try {
+    // A stand-in app that writes down its arguments and fails as with notifications off.
+    const notifier = `${at}/H N.app/terminal-notifier`;
+    fs.mkdirSync(path.dirname(notifier));
+    fs.writeFileSync(notifier, `#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a"; done > '${at}/args'\nexit 3\n`, { mode: 0o755 });
+    const plan = openToast({ props: blocked, ready: { ...ready, notifier }, appHome: `${at}/home`, now: 1796802334908 });
+    assert.equal(plan.kind, "send");
+    assert.equal(plan.overlay, "o105");
+    const r = spawnSync(plan.command, plan.args, { encoding: "utf8" });
+    assert.equal(r.error, undefined);
+    assert.deepEqual(fs.readFileSync(`${at}/args`, "utf8").split("\n").slice(0, -1), [
+      "-title", "\\Claude Code needs you", "-message", "\\mfe / 1", "-group", "agent-notification:imac-i7/t11z",
+      "-execute", "'/u/.local/bin/herdr-app' do agent.focus --terminal 'imac-i7/t11z'", "-activate", "dev.herdr.app",
+    ]);
+    const failed = fs.readdirSync(`${at}/home/${FAILED}`).filter(isFailureName);
+    assert.equal(failed.length, 1);
+    assert.deepEqual(readFailure(fs.readFileSync(`${at}/home/${FAILED}/${failed[0]}`, "utf8")), {
+      failure: { reason: "exit", code: 3, alert: { title: "Claude Code needs you", body: "mfe / 1", terminal: "imac-i7/t11z", level: "error" } },
+    });
+  } finally {
+    fs.rmSync(at, { recursive: true, force: true });
+  }
 });
 
 test("an agent alert while the app is not ready is drawn in the window with the reason's notice", () => {

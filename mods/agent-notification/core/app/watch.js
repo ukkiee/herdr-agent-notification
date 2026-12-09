@@ -31,19 +31,18 @@ const UNREADABLE = {
   [FALLBACK]: { notice: "Herdr Notification failed, and what failed could not be read." },
 };
 
-// takeFailures({ list, read, remove }) → the notify() specs for the failure records there now.
-//   list() → the file names in the failure folder ([] when there is none). read(name) → its
-//   text. remove(name) → resolves once it is gone. Each record is removed before it is shown,
-//   and one whose removal fails is not shown: another copy took it. One that cannot be read
-//   now is left for the next time.
-export async function takeFailures({ list, read, remove }) {
-  const shown = [];
+// takeFailures({ list, read, remove, show }) → resolves once the failure records there now are
+//   shown, oldest first. list() → the file names in the failure folder ([] when there is none).
+//   read(name) → its text. remove(name) → resolves once it is gone. show(spec) → shows a
+//   notify() spec. Each record is removed and then shown at once, before the next is looked at:
+//   a copy closed part way loses no record it already removed. One whose removal fails is not
+//   shown: another copy took it. One that cannot be read now is left for the next time.
+export async function takeFailures({ list, read, remove, show }) {
   for (const name of (await list()).filter(isFailureName).sort()) {
     let text;
     try { text = await read(name); } catch { continue; }
     try { await remove(name); } catch { continue; }
     const { failure } = readFailure(text);
-    shown.push(failure ? fallbackOf(failure, failureNotice(failure)) : UNREADABLE);
+    show(failure ? fallbackOf(failure, failureNotice(failure)) : UNREADABLE);
   }
-  return shown;
 }

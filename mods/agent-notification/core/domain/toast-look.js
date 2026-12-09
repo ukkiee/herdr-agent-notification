@@ -1,6 +1,6 @@
 // What an in-window toast shows, as Herdr's own toast mod shows it (herdrdev/herdr-app v0.1.21
-// defaults/mods/toast): a dot in the level's color or the given icon, the title, the body's first
-// line, and for a machine that needs a login, the command with a Copy button.
+// defaults/mods/toast): a dot in the level's color or the given icon, the title, the body's
+// lines, and for a machine that needs a login, the command with a Copy button.
 
 // The theme color of each level's dot; any other level is "accent".
 const DOT = { error: "blocked", warning: "working", success: "done", info: "accent" };
@@ -16,3 +16,7 @@ export function loginOf(body) {
 
 // The first line of a text, as a one-line row shows it.
 export const firstLine = (text) => String(text ?? "").split("\n", 1)[0];
+
+// bodyLines(body) → the body's lines, each drawn as a row. Herdr fits its own toast's card to
+// every line; this mod's card stays 340×72, so the rows past its bottom are cut off.
+export const bodyLines = (body) => String(body ?? "").split("\n");

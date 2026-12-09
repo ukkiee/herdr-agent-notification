@@ -518,3 +518,92 @@ test("a run that sets up no layout keeps the layout an earlier run recorded", ma
     assert.equal(recordOf(paths).layout, "git-tools");
   });
 });
+
+test("a layout that changes to another toast mod after it was read is not written over", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    const file = `${paths.home}/layouts/git-tools.json`, theirs = json({ ...personal(), toast: "my-toast" });
+    // Another writer (Herdr, the person) saves the layout while this run writes its new text beside it.
+    let changed = false;
+    const files = { ...fs, writeFileSync: (p, ...rest) => {
+      if (!changed && typeof p === "string" && p.startsWith(`${paths.home}/layouts/.git-tools.json.`)) { changed = true; fs.writeFileSync(file, theirs); }
+      return fs.writeFileSync(p, ...rest);
+    } };
+    const r = await go(paths, { fs: files });
+    assert.equal(changed, true, "the layout was written to");
+    assert.equal(fs.readFileSync(file, "utf8"), theirs, "the other writer's layout stays");
+    assert.match(r.out.join("\n"), /already has "toast": "my-toast", so it was left as it is/);
+    assert.equal(recordOf(paths).layout, null);
+    assert.deepEqual(fs.readdirSync(`${paths.home}/layouts`).sort(), ["git-tools.json", "mine.json"], "nothing left beside it");
+  });
+});
+
+test("a layout write that fails leaves the record naming no layout", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    const file = `${paths.home}/layouts/git-tools.json`;
+    const files = { ...fs, renameSync: (from, to) => {
+      if (to === file) throw fsError("EIO", "renameSync", to);
+      return fs.renameSync(from, to);
+    } };
+    const r = await go(paths, { fs: files });
+    assert.equal(r.code, 1, r.err.join("\n"));
+    assert.deepEqual(layoutOf(paths, "git-tools"), personal());
+    assert.equal(recordOf(paths).layout, null);
+  });
+});
+
+test("a herdr-app status that is not JSON stops with its own message, not the one for no window", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    put(`${paths.home}/layouts/git-tools.json`, json(personal()));
+    put(`${paths.dir}/status.json`, "layout: git-tools\n");
+    const before = snapshot(`${paths.home}/layouts`);
+    const r = await go(paths);
+    assert.notEqual(r.code, 0);
+    assert.match(r.err.join("\n"), /status` answered with something that is not JSON naming a layout \("layout: git-tools"\)/);
+    assert.doesNotMatch([...r.out, ...r.err].join("\n"), /no Herdr window/);
+    assert.deepEqual(snapshot(`${paths.home}/layouts`), before);
+  });
+});
+
+test("a personal layout that is a link has its real file set up, and the link stays a link", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    const real = `${paths.dir}/dotfiles/git-tools.json`, link = `${paths.home}/layouts/git-tools.json`;
+    put(real, json(personal()));
+    fs.symlinkSync(real, link);
+    showing(paths, "git-tools");
+    const r = await go(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(fs.readlinkSync(link), real);
+    const layout = JSON.parse(fs.readFileSync(real, "utf8"));
+    assert.equal(layout.toast, "agent-notification");
+    assert.deepEqual(layout.children.at(-1), watchBlock());
+    assert.equal(recordOf(paths).layout, "git-tools");
+  });
+});
+
+test("the watch block is found among the layout's nodes only, never inside a mod's props", () => {
+  const decoy = { ...watchBlock() };
+  const layout = { ...personal(), children: [{ id: "notes", type: "block", content: { mod: "notes", props: { saved: decoy, other: { id: "agent-notification-watch" } } } }, ...personal().children] };
+  const plan = JSON.parse(setUpLayout(json(layout)).text);
+  assert.deepEqual(plan.children.at(-1), watchBlock(), "the block is added to the root");
+  assert.deepEqual(plan.children[0], layout.children[0], "the props are left as they are");
+  const floating = { ...personal(), toast: "agent-notification", children: [{ ...personal().children[1], floating: [{ ...watchBlock(), edge: "left" }] }] };
+  assert.deepEqual(setUpLayout(json(floating)), { already: true }, "a floating watch block is one");
+});
+
+test('"toast": null is no toast mod, and a hidden watch block is shown again', () => {
+  const plan = JSON.parse(setUpLayout(json({ ...personal(), toast: null })).text);
+  assert.equal(plan.toast, "agent-notification");
+  assert.deepEqual(plan.children.at(-1), watchBlock());
+  const hidden = { ...personal(), toast: "agent-notification", children: [...personal().children, { ...watchBlock(), hidden: true }] };
+  const shown = setUpLayout(json(hidden));
+  assert.ok(shown.text, JSON.stringify(shown));
+  const blocks = JSON.parse(shown.text).children.filter((n) => n.id === "agent-notification-watch");
+  assert.equal(blocks.length, 1);
+  assert.notEqual(blocks[0].hidden, true);
+});

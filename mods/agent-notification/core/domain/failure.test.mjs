@@ -2,12 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFailure, failureNotice, failureName, isFailureName, failedAlert } from "./failure.js";
 
-test("a record name is the time and the overlay id, safe as a file name, and never hidden", () => {
-  assert.equal(failureName(1796802334908, "o142"), "1796802334908-o142.json");
-  assert.equal(failureName(1, "../x y"), "1-___x_y.json");
-  assert.equal(isFailureName("1-o142.json"), true);
-  assert.equal(isFailureName(".1-o142.json.tmp"), false);
-  assert.equal(isFailureName(".1-o142.json"), false);
+test("a record name is one the watch copy takes, stays in its folder, differs per toast and sorts oldest first", () => {
+  const first = failureName(1796802334908, "o142"), same = failureName(1796802334908, "o143"), later = failureName(1796802334909, "o9");
+  const odd = failureName(1796802334908, "../x y");
+  for (const name of [first, same, later, odd]) {
+    assert.equal(isFailureName(name), true, name);
+    assert.doesNotMatch(name, /\/|\s/, name);
+    // The send writes it under this hidden name first: no reader may take that.
+    assert.equal(isFailureName(`.${name}.tmp`), false, name);
+  }
+  assert.notEqual(first, same);
+  assert.deepEqual([later, first].sort(), [first, later]);
 });
 
 test("a record reads back the alert the toast copy put in it", () => {

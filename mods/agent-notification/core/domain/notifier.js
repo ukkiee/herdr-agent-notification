@@ -46,36 +46,51 @@ export const DIAGNOSE_ARGS = ["-diagnose"];
 // sent one, it is not listed in System Settings › Notifications.
 export const ASK_ARGS = ["-title", shown("Herdr Notification"), "-message", shown("Agent alerts will show here."), "-group", `${MOD}:setup`];
 
+// How long the app gets to end after the TERM at the limit before it is sent KILL.
+export const STOP_GRACE_SECONDS = 1;
+
 // Runs the app with its arguments and, when it exits non-zero or outlives the limit, leaves a
 // failure record. A toast copy is closed before the send ends and cannot hear how it went, so the
-// shell keeps the time itself: macOS has no `timeout` command. A watchdog sleeps for the limit
-// and stops the app; its own exit status says whether it did (0) or was called off first.
+// shell keeps the time itself: macOS has no `timeout` command.
+// A watchdog sleeps for the limit, writes the timeout record at once and only then stops the app
+// (TERM, then KILL after the grace): an app that ignores TERM must not hold the record back, and
+// Herdr's exec kills only this shell when its own timeout passes, so the record cannot wait for
+// the shell either. The watchdog's exit status tells the shell whether it wrote the record (0) or
+// was called off first (1). TERM is ignored while it writes, so calling it off then cannot leave
+// half a record or a second one.
 // $1 the app's executable, $2 the limit in seconds, $3 the failure folder, $4 the record's file
 // name, $5 the alert as JSON; the rest are the app's arguments. The record is written beside its
 // place under a hidden name and renamed in, so a reader never sees half of one.
 export const SEND_SCRIPT = [
   'notifier=$1 limit=$2 dir=$3 name=$4 alert=$5',
   'shift 5',
+  'record() {',
+  '  mkdir -p "$dir" || return 1',
+  '  printf \'{"reason":"%s","code":%s,"alert":%s}\\n\' "$1" "$2" "$alert" > "$dir/.$name.tmp" && mv -f "$dir/.$name.tmp" "$dir/$name"',
+  '}',
   '"$notifier" "$@" </dev/null >/dev/null 2>&1 &',
   'pid=$!',
   '(',
   '  trap \'kill "$sleeper" 2>/dev/null; exit 1\' TERM',
   '  sleep "$limit" &',
   '  sleeper=$!',
-  '  wait "$sleeper" && kill "$pid" 2>/dev/null',
+  '  wait "$sleeper" || exit 1',
+  '  trap "" TERM',
+  '  record timeout null',
+  '  trap \'kill "$sleeper" 2>/dev/null; exit 0\' TERM',
+  '  kill "$pid" 2>/dev/null',
+  `  sleep ${STOP_GRACE_SECONDS} &`,
+  '  sleeper=$!',
+  '  wait "$sleeper" && kill -KILL "$pid" 2>/dev/null',
+  '  exit 0',
   ') &',
   'dog=$!',
   'wait "$pid"',
   'code=$?',
   'kill "$dog" 2>/dev/null',
-  'wait "$dog"',
-  'late=$?',
-  'if [ "$late" -eq 0 ]; then reason=timeout code=null',
-  'elif [ "$code" -ne 0 ]; then reason=exit',
-  'else exit 0',
-  'fi',
-  'mkdir -p "$dir" || exit 1',
-  'printf \'{"reason":"%s","code":%s,"alert":%s}\\n\' "$reason" "$code" "$alert" > "$dir/.$name.tmp" && mv -f "$dir/.$name.tmp" "$dir/$name"',
+  'wait "$dog" && exit 0',
+  '[ "$code" -eq 0 ] && exit 0',
+  'record exit "$code"',
 ].join("\n");
 
 // sendCommand({ notifier, args, failedDir, name, alert, limit }) → { command, args } for exec.

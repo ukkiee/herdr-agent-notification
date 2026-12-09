@@ -2,7 +2,7 @@
 // could not take, or a fallback toast. Herdr gives a toast mod other than its own a 340×72 card.
 import { div, image } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { dotColor, firstLine } from "../../core/domain/toast-look.js";
+import { dotColor, firstLine, bodyLines } from "../../core/domain/toast-look.js";
 
 // renderToast(toast, theme, { copied, open, copy }) → the element.
 //   toast: core/app/toast.js's look. copied: the login command was copied. open(): the card was
@@ -13,11 +13,13 @@ export function renderToast(toast, t, { copied, open, copy }) {
     ? image(toast.icon).w(18).h(18).flex_none()
     : div().size(8).rounded(4).flex_none().bg(t[dotColor(toast.level)]);
   const login = toast.login;
+  // max_h_full: a body taller than the card is cut at the card's bottom, its top rows kept.
   const lines = v_flex()
     .flex_1()
+    .max_h_full()
     .overflow_hidden()
     .child(row(login ? `${login.machine} needs a login: run` : toast.title).font_semibold().text_size(13).text_color(t.foreground))
-    .when(!login && toast.body !== null, (el) => el.child(row(toast.body).text_size(12).text_color(t.muted)))
+    .when(!login && toast.body !== null, (el) => el.children(bodyLines(toast.body).map((line) => row(line).text_size(12).text_color(t.muted))))
     .when(Boolean(login), (el) => el.child(h_flex().gap(8).items_center()
       .child(div().flex_1().min_w(0).truncate().tooltip(login?.command ?? "").text_size(12).text_color(t.muted).child(login?.command ?? ""))
       .child(div().id("toast-login-copy").flex_none().px(6).py(3).rounded(4).bg(t.raised)

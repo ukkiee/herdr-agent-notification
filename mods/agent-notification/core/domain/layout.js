@@ -14,4 +14,6 @@ export function watchBlock() {
   return { id: WATCH_ID, type: "block", size: { px: 0 }, content: { mod: MOD, props: { role: WATCH_ROLE } } };
 }
 
-export const isWatch = (props) => props?.role === WATCH_ROLE;
+// Whether a copy, or a layout block, with these props watches. Herdr gives a toast copy its
+// overlay id and a block copy none, so a notification whose props say role "watch" is a toast.
+export const isWatch = (props) => props?.role === WATCH_ROLE && props.overlay === undefined;

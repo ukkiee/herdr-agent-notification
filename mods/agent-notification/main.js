@@ -71,7 +71,7 @@ export default class AgentNotification extends View {
             this.tick(cx);
           });
         }
-        for (const spec of await takeFailures(this.files)) notify(spec);
+        await takeFailures({ ...this.files, show: notify });
       } finally {
         this.busy = false;
         if (this.again) {
