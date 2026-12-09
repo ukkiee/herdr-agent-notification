@@ -113,7 +113,14 @@ The mod checks the permission when it starts and every 60 seconds.
   › Herdr Notification › Notification grouping** to **By Application**. The installer reminds you and
   leaves this setting to you.
 - **Click a notification** to bring Herdr to the front on that agent.
+- **Every Mac with the mod alerts.** When the mod is installed on several Macs and their Herdr
+  shows the same space, the same agent alert comes on each of those Macs. Each Mac keeps its own
+  notifications, so the Mac in front of you shows it once. When the agent works again, goes idle
+  or its terminal closes, its notification goes from every Mac. Uninstalling on one Mac doesn't
+  stop the others.
 - **Banners or alerts, and the lock screen**, are set in the same place in System Settings.
+- **A locked Mac can show the alert on its lock screen**, with the agent's name, the space and
+  the tab. To keep it off a Mac, turn off showing on the lock screen there, on that Mac.
 - **Other notifications are cut to one card.** Herdr gives a toast mod other than its own a
   fixed 340×72 card, so a long notification from another mod or from Herdr shows the lines
   that fit and the rest is cut off. Herdr's own toast grows to fit; this one can't.
