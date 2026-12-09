@@ -1,0 +1,238 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": [
+    "import",
+    "unicorn",
+    "oxc"
+  ],
+  "rules": {
+    "import/no-cycle": "error"
+  },
+  "overrides": [
+    {
+      "files": [
+        "mods/agent-notification/**/*.js"
+      ],
+      "rules": {
+        "no-restricted-globals": [
+          "error",
+          {
+            "checkGlobalObject": true,
+            "globals": [
+              {
+                "name": "setTimeout",
+                "message": "QuickJS mods have no setTimeout: use cx.timer.after"
+              },
+              {
+                "name": "setInterval",
+                "message": "QuickJS mods have no setInterval: use cx.timer.every"
+              },
+              {
+                "name": "Intl",
+                "message": "QuickJS mods have no Intl"
+              },
+              "navigator",
+              "process"
+            ]
+          }
+        ],
+        "no-restricted-properties": [
+          "error",
+          {
+            "object": "Promise",
+            "property": "race",
+            "message": "In QuickJS the winner's value stays held until the losing promise settles"
+          },
+          {
+            "object": "globalThis",
+            "property": "setTimeout",
+            "message": "QuickJS mods have no setTimeout: use cx.timer.after"
+          },
+          {
+            "object": "globalThis",
+            "property": "setInterval",
+            "message": "QuickJS mods have no setInterval: use cx.timer.every"
+          },
+          {
+            "object": "globalThis",
+            "property": "Intl",
+            "message": "QuickJS mods have no Intl"
+          },
+          {
+            "object": "globalThis",
+            "property": "navigator",
+            "message": "QuickJS mods have no navigator"
+          },
+          {
+            "object": "globalThis",
+            "property": "process",
+            "message": "QuickJS mods have no process"
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/agent-notification/main.js"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^\\./main\\.js$",
+                "message": "main.js is the entry file Herdr loads: nothing imports it"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/agent-notification/core/domain/**/*.js"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^[^.]",
+                "message": "core/domain runs under node --test and inside Herdr's QuickJS, so it imports only relative paths: no herdr, gpui-*, node:* or fs/promises"
+              },
+              {
+                "group": [
+                  "**/app/**"
+                ],
+                "message": "core/domain holds the rules app/ uses, so it imports only domain/ and ports/"
+              },
+              {
+                "group": [
+                  "**/adapters/**"
+                ],
+                "message": "core/domain is core: it does not know the adapters, which import it"
+              },
+              {
+                "regex": "^(\\.\\./)+main\\.js$",
+                "message": "main.js is the entry file Herdr loads: nothing imports it"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/agent-notification/core/app/**/*.js"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^[^.]",
+                "message": "core/app runs under node --test and inside Herdr's QuickJS, so it imports only relative paths: no herdr, gpui-*, node:* or fs/promises"
+              },
+              {
+                "group": [
+                  "**/adapters/**"
+                ],
+                "message": "core/app is core: it does not know the adapters, which import it"
+              },
+              {
+                "regex": "^(\\.\\./)+main\\.js$",
+                "message": "main.js is the entry file Herdr loads: nothing imports it"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/agent-notification/core/ports/**/*.js"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^[^.]",
+                "message": "core/ports runs under node --test and inside Herdr's QuickJS, so it imports only relative paths: no herdr, gpui-*, node:* or fs/promises"
+              },
+              {
+                "group": [
+                  "**/domain/**",
+                  "**/app/**"
+                ],
+                "message": "core/ports describes what the outside world answers and imports only ports/, so domain/ and app/ can both use it"
+              },
+              {
+                "group": [
+                  "**/adapters/**"
+                ],
+                "message": "core/ports is core: it does not know the adapters, which import it"
+              },
+              {
+                "regex": "^(\\.\\./)+main\\.js$",
+                "message": "main.js is the entry file Herdr loads: nothing imports it"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/agent-notification/adapters/in/**/*.js"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "regex": "^(\\.\\./)+main\\.js$",
+                "message": "main.js is the entry file Herdr loads: nothing imports it"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "mods/agent-notification/adapters/out/**/*.js"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "**/in/**"
+                ],
+                "message": "adapters/out serves the core and the screens: it never imports adapters/in"
+              },
+              {
+                "group": [
+                  "gpui-*"
+                ],
+                "message": "adapters/out draws nothing: gpui-* belongs to the screens in adapters/in"
+              },
+              {
+                "regex": "^(\\.\\./)+main\\.js$",
+                "message": "main.js is the entry file Herdr loads: nothing imports it"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

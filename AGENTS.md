@@ -8,6 +8,16 @@ A Herdr mod that sends Herdr's agent alerts (an agent needs you, or finished whi
 - Wiki: `docs/wiki/index.md` holds decisions and facts that outlast one session. It is local only (excluded through `.git/info/exclude`); skip it when it isn't there.
 - The Herdr mod authoring guide is outside this repo, at `~/.config/herdr-app/AGENTS.md`. Read it before writing mod code.
 
+## Working here
+
+- The mod is plain JS under `mods/agent-notification/`: no dependencies, no build step. Mod files are `.js`, as Herdr loads them; scripts and tests are `.mjs`. Tests use `node:test`, so they run under `bun test` and `node --test`; run one with `bun test ./<file>.test.mjs`, as bare `bun <file>.test.mjs` stops outside the test runner.
+- `mods/agent-notification/` is ports and adapters:
+  - `core/` (`domain/`, `app/`, `ports/`) holds the decisions, `adapters/in/` the screens, `adapters/out/` the Herdr API calls and the notification app; `main.js` and `mod.json` sit at the mod root.
+  - Imports go `adapters/in` → `core` ← `adapters/out`. Lint fails a `core/` import of `herdr`, `gpui-*` or `adapters/`, an import of `main.js` and an import cycle.
+  - `tools/mod-folders.test.mjs` fails a module outside the allowed folders, a test away from its module and a relative import that names no file. A test sits beside its module.
+- Lint: `bun run lint` (oxlint, warnings fail; rules in `.oxlintrc.json`, including the QuickJS limits for mod code). `bun install` once first: oxlint is the repo's only dependency, a dev one.
+- Full offline check: `bun tools/check.mjs` (every `*.test.mjs`, then `herdr-app check mods/agent-notification`, skipped when `herdr-app` is not on PATH). `bun run check` runs the lint first; CI runs `bun run check` on macOS.
+
 ## Agent skills
 
 ### Issue tracker

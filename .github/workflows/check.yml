@@ -1,0 +1,24 @@
+# On pushes to main and on pull requests: `bun run check`, the same check run locally (oxlint with
+# warnings failing, then tools/check.mjs). macOS, as on the Macs that use the mod. The runner has no
+# Herdr app, so tools/check.mjs reports `herdr-app check` as skipped.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run check
