@@ -8,9 +8,25 @@ import { SETTINGS } from "./ready.js";
 // Under the app home.
 export const FAILED = `data/${MOD}/failed`;
 
-// failureName(now, overlay) → the record's file name: the time, then the toast's overlay id,
-// which Herdr makes unique, cut to characters safe in a file name.
-export const failureName = (now, overlay) => `${now}-${String(overlay).replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
+// The characters an overlay id keeps in a record's name.
+const SAFE = "A-Za-z0-9_-";
+
+// failureName(now, overlay) → the record's file name: the time (Date.now()), then the toast's
+// overlay id, which Herdr makes unique, cut to characters safe in a file name.
+export const failureName = (now, overlay) => `${now}-${String(overlay).replace(new RegExp(`[^${SAFE}]`, "g"), "_")}.json`;
+
+// failureTemp(name) → the hidden name the send writes the record `name` under before renaming it
+// in (notifier.js SEND_SCRIPT).
+export const failureTemp = (name) => `.${name}.tmp`;
+
+// isFailureFile(name) → whether `name` has the shape failureName gives, or is the failureTemp of
+// one: the files of the failure folder that are the mod's.
+const RECORD_SHAPE = new RegExp(`^\\d+-[${SAFE}]*\\.json$`);
+export const isFailureFile = (name) => {
+  if (RECORD_SHAPE.test(name)) return true;
+  const inner = name.slice(1, -".tmp".length);
+  return RECORD_SHAPE.test(inner) && failureTemp(inner) === name;
+};
 
 // A record a reader may take: not one still being written (a hidden name).
 export const isFailureName = (name) => !name.startsWith(".") && name.endsWith(".json");

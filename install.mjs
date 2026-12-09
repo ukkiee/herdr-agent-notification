@@ -16,7 +16,7 @@ import { createHash } from "node:crypto";
 // the mod too, so both sides take them from one place.
 import { MOD, RECORD, installRecord, readRecord } from "./mods/agent-notification/core/domain/install-record.js";
 import { TOAST_MOD, WATCH_ID, watchBlock, isWatch } from "./mods/agent-notification/core/domain/layout.js";
-import { FAILED } from "./mods/agent-notification/core/domain/failure.js";
+import { FAILED, isFailureFile } from "./mods/agent-notification/core/domain/failure.js";
 
 export { MOD };
 
@@ -347,13 +347,16 @@ export function onPath(fs, pathVar, name) {
 
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
-// Every node in a layout tree with the id `id`, walked as Herdr's layout.rs reads one: a node's
-// "children" and its "floating" blocks. A block's content (a mod's props included) and the root's
-// options are data, not nodes, whatever they hold.
+// The keys Herdr's layout.rs reads a node's child nodes from: its "children" and its "floating"
+// blocks. A block's content (a mod's props included) and the root's options are data, not nodes,
+// whatever they hold. Setting a layout up and tearing it down walk the same ones.
+const CHILD_KEYS = ["children", "floating"];
+
+// Every node in a layout tree with the id `id`, walked along CHILD_KEYS.
 function nodesWithId(node, id, found = []) {
   if (!isObject(node)) return found;
   if (node.id === id) found.push(node);
-  for (const key of ["children", "floating"]) {
+  for (const key of CHILD_KEYS) {
     if (Array.isArray(node[key])) for (const child of node[key]) nodesWithId(child, id, found);
   }
   return found;
@@ -391,18 +394,20 @@ export function setUpLayout(text) {
 // tearDownLayout(text) → what removing this mod from the layout file's `text` takes:
 //   { text, toast, watch, foreign }: the layout without "toast": "agent-notification" (toast:
 //   whether it had one) and without every watch block among its nodes (watch: how many).
-//   { none: true, foreign }: it has neither, or is not a JSON object. foreign: how many nodes
-//   have the watch block's id but are not the watch block; they stay, as does any other toast.
-//   Keys keep their order, so taking out what setUpLayout put in gives back the text it read.
+//   { none: true, foreign }: it has neither. { unreadable }: left as it is, and why: not valid
+//   JSON or not a JSON object. foreign: how many nodes have the watch block's id but are not the
+//   watch block; they stay, as does any other toast. Keys keep their order and the text is
+//   written as setUpLayout writes it, so taking out what setUpLayout put in gives back the text
+//   setUpLayout read when that text was laid out the same way (two-space indents, a last newline).
 export function tearDownLayout(text) {
   let layout;
-  try { layout = JSON.parse(text); } catch { return { none: true, foreign: 0 }; }
-  if (!isObject(layout)) return { none: true, foreign: 0 };
+  try { layout = JSON.parse(text); } catch (error) { return { unreadable: `is not valid JSON (${error.message})` }; }
+  if (!isObject(layout)) return { unreadable: "is not a JSON object" };
   let watch = 0, foreign = 0;
   const strip = (node) => {
     if (!isObject(node)) return node;
     let next = node;
-    for (const key of ["children", "floating"]) {
+    for (const key of CHILD_KEYS) {
       if (!Array.isArray(node[key])) continue;
       const kept = [];
       for (const child of node[key]) {
@@ -617,7 +622,8 @@ function writeRecord(fs, file, text, pid) {
 }
 
 // install({ args, fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier, log, warn }) → exit code
-//   args: the command line's arguments; there are none to give, so any is refused (exit 2).
+//   args: the command line's arguments: none, or --uninstall alone; anything else is refused
+//   (exit 2).
 //   here: this repository's folder. home: the Herdr app's home. apps: { system, user }, the
 //   /Applications and ~/Applications folders. run: `runner` or a stand-in. find: `spotlight`
 //   or a stand-in. download(url) → the bytes. pathVar: the PATH herdr-app is looked up in.
@@ -791,9 +797,11 @@ export async function install({ args = [], fs, run, find, download, platform, he
   return 0;
 }
 
-// personalLayouts(fs, home) → the personal layout files in <home>/layouts, links followed to
-//   files: every *.json there but the ones Herdr ships and hidden ones (a write in progress).
-function personalLayouts(fs, home) {
+// personalLayouts(fs, home, recorded) → the personal layout files in <home>/layouts, links
+//   followed to files: every *.json there but the ones Herdr ships and hidden ones (a write in
+//   progress), save the layout `recorded` names (null: none), which an install sets up under
+//   whatever name it has.
+function personalLayouts(fs, home, recorded) {
   const folder = `${home}/layouts`;
   let names;
   try { names = fs.readdirSync(folder); }
@@ -801,8 +809,9 @@ function personalLayouts(fs, home) {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
     throw error;
   }
+  const looked = (name) => !name.startsWith(".") || (recorded !== null && name === `${recorded}.json`);
   return names
-    .filter((name) => name.endsWith(".json") && !name.startsWith(".") && !SHIPPED.includes(name.slice(0, -".json".length)))
+    .filter((name) => name.endsWith(".json") && looked(name) && !SHIPPED.includes(name.slice(0, -".json".length)))
     .sort()
     .map((name) => `${folder}/${name}`)
     .filter((file) => isFileAt(fs, file));
@@ -811,50 +820,65 @@ function personalLayouts(fs, home) {
 // uninstall({ fs, run, here, home, apps, pid, log, warn }) → exit code, as install's.
 //   Removes, in this order, what an install put there: the toast and the watch block from every
 //   personal layout, so Herdr stops opening the mod before its folder goes; the mod's folder; the
-//   install record and the failure records, with the mod's data folder when nothing else is in
-//   it; the notification app, at the place the record names or else the usual one. Each says
-//   whether it was removed or not found. Every personal layout is looked in, not only the one the
-//   record names, as a layout set up by an earlier install is not in the record. What is not the
-//   mod's is left: another toast, a node that only has the watch block's id, an app of another
-//   bundle ID, a link at the mod's place (a developer's link to a checkout). The first step that
-//   fails stops the run; running again finishes, as what was removed is then not found.
+//   notification app, at the place the record names or else the usual one; the install record,
+//   after the app so that a run stopped before then still finds the app's place; the failure
+//   records, with their folder and the mod's data folder when nothing else is in them. Each says
+//   what was removed and what was not found. Every personal layout is looked in, not only the one
+//   the record names, as a layout set up by an earlier install is not in the record; the one it
+//   names is looked in under a hidden name too. A record that cannot be read is said so, and the
+//   app looked for at the usual place. What is not the mod's is left: another toast, a node that
+//   only has the watch block's id, a layout that cannot be read, a file in the failure folder that
+//   is not a failure record, an app of another bundle ID, a link at the mod's place (a developer's
+//   link to a checkout). The first step that fails stops the run; running again finishes, as what
+//   was removed is then not found.
 function uninstall({ fs, run, here, home, apps, pid, log, warn }) {
   const record = `${home}/${RECORD}`, data = dirname(record), failed = `${home}/${FAILED}`, mod = `${home}/mods/${MOD}`;
-  let recorded;
-  try { recorded = kind(fs, record) === null ? null : readRecord(fs.readFileSync(record, "utf8")).record; }
+  let read;
+  try { read = readRecord(kind(fs, record) === null ? null : fs.readFileSync(record, "utf8")); }
   catch (error) {
     warn(`Cannot read ${record}: ${error.message}. Nothing was removed.`);
     return 1;
   }
+  const recorded = read.record ?? null;
   const app = recorded?.notifierApp?.startsWith("/") ? recorded.notifierApp : `${apps.user}/${APP.name}.app`;
+  if (read.problem !== undefined && read.problem !== "missing") {
+    log(`Note: ${record} could not be read (${read.problem}), so the notification app is looked for at its usual place, ${app}.`);
+  }
   const stopped = (what, error) => {
     warn(`Cannot remove ${what}: ${error.message}. What is listed above was removed; run this again to finish.`);
     return 1;
   };
 
   let layouts;
-  try { layouts = personalLayouts(fs, home); }
+  try { layouts = personalLayouts(fs, home, recorded?.layout ?? null); }
   catch (error) {
     warn(`Cannot look in ${home}/layouts: ${error.message}. Nothing was removed.`);
     return 1;
   }
-  let changed = 0;
+  const toast = `"toast": "${TOAST_MOD}"`, watch = `the watch block "${WATCH_ID}"`;
+  let changed = 0, unread = 0;
   for (const file of layouts) {
     let done;
     try { done = changeLayoutFile(fs, file, pid, tearDownLayout); }
-    catch (error) { return stopped(`the toast and the watch block from ${file}`, error); }
+    catch (error) { return stopped(`${toast} and ${watch} from ${file}`, error); }
     if (done.changing) {
       warn(`${changingNote(file)} What is listed above was removed; run this again to finish.`);
       return 1;
     }
+    if (done.unreadable !== undefined) {
+      unread++;
+      log(`Note: ${file} ${done.unreadable}, so it was not looked in and was left as it is.`);
+      continue;
+    }
     if (done.foreign > 0) log(`Note: ${file} has a node "${WATCH_ID}" that is not the watch block, so that node was left as it is.`);
     if (done.written) {
       changed++;
-      const what = [done.toast && `"toast": "${TOAST_MOD}"`, done.watch > 0 && `the watch block "${WATCH_ID}"`].filter(Boolean).join(" and ");
-      log(`${file}: ${what} removed.`);
+      const removed = [done.toast && toast, done.watch > 0 && watch].filter(Boolean);
+      const missing = [!done.toast && toast, done.watch === 0 && watch].filter(Boolean);
+      log(`${file}: ${removed.join(" and ")} removed${missing.length > 0 ? `; ${missing.join(" and ")} not found` : ""}.`);
     }
   }
-  if (changed === 0) log(`No layout in ${home}/layouts has "toast": "${TOAST_MOD}" or the watch block "${WATCH_ID}".`);
+  if (changed === 0) log(`${home}/layouts: ${toast} and ${watch} not found in any layout${unread > 0 ? " that could be read" : ""}.`);
 
   try {
     const there = kind(fs, mod), source = `${here}/mods/${MOD}`;
@@ -870,20 +894,6 @@ function uninstall({ fs, run, here, home, apps, pid, log, warn }) {
   } catch (error) { return stopped(mod, error); }
 
   try {
-    if (kind(fs, record) === null) log(`${record}: not found.`);
-    else {
-      fs.rmSync(record, { recursive: true });
-      log(`${record}: removed.`);
-    }
-    if (kind(fs, failed) === "dir") fs.rmSync(failed, { recursive: true });
-    if (kind(fs, data) === "dir") {
-      const left = fs.readdirSync(data);
-      if (left.length === 0) fs.rmdirSync(data);
-      else log(`Note: ${data} holds ${left.join(", ")}, which this installer did not put there, so it was left.`);
-    }
-  } catch (error) { return stopped(record, error); }
-
-  try {
     if (kind(fs, app) === null) log(`${app}: not found.`);
     else {
       const refused = appRefused(fs, run, app);
@@ -894,6 +904,30 @@ function uninstall({ fs, run, here, home, apps, pid, log, warn }) {
       }
     }
   } catch (error) { return stopped(app, error); }
+
+  try {
+    if (kind(fs, record) === null) log(`${record}: not found.`);
+    else {
+      fs.rmSync(record, { recursive: true });
+      log(`${record}: removed.`);
+    }
+  } catch (error) { return stopped(record, error); }
+
+  try {
+    if (kind(fs, failed) === "dir") {
+      for (const name of fs.readdirSync(failed)) {
+        if (isFailureFile(name) && kind(fs, `${failed}/${name}`) === "file") fs.unlinkSync(`${failed}/${name}`);
+      }
+      const left = fs.readdirSync(failed);
+      if (left.length === 0) fs.rmdirSync(failed);
+      else log(`Note: ${failed} holds ${left.join(", ")}, which are not failure records, so they were left.`);
+    }
+    if (kind(fs, data) === "dir") {
+      const left = fs.readdirSync(data);
+      if (left.length === 0) fs.rmdirSync(data);
+      else log(`Note: ${data} holds ${left.join(", ")}, which this installer did not put there, so it was left.`);
+    }
+  } catch (error) { return stopped(`the failure records in ${failed}`, error); }
 
   log("Uninstalled.");
   return 0;

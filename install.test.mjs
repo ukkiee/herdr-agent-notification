@@ -615,6 +615,11 @@ test('"toast": null is no toast mod, and a hidden watch block is shown again', (
 // --uninstall, against the same stand-ins.
 const uninstall = (paths, options = {}) => go(paths, { ...options, args: ["--uninstall"] });
 
+// Whether a line of the output holds every one of `parts`, case aside: what was removed, not
+// found or left is checked by name, not by the wording or the order of the lines.
+const told = (r, ...parts) => r.out.some((line) => parts.every((part) => line.toLowerCase().includes(part.toLowerCase())));
+const WATCH = "agent-notification-watch";
+
 // What another Herdr user keeps beside this mod: another mod and another app, which an uninstall
 // must leave as they are.
 const others = (paths) => {
@@ -639,13 +644,8 @@ test("uninstalling removes the mod folder, the app, the install record and the l
     // into the repository's mod.
     const checked = { [`repo/mods/${MOD}/gpui-kit.d.ts`]: btoa('declare module "gpui-kit";\n'), [`repo/mods/${MOD}/jsconfig.json`]: btoa("{}\n") };
     assert.deepEqual(state(paths), { ...before, ...checked, "home/data/": "" });
-    assert.deepEqual(r.out, [
-      `${paths.home}/layouts/git-tools.json: "toast": "agent-notification" and the watch block "agent-notification-watch" removed.`,
-      `${paths.mod}: removed.`,
-      `${paths.record}: removed.`,
-      `${paths.app}: removed.`,
-      "Uninstalled.",
-    ]);
+    assert.ok(told(r, `${paths.home}/layouts/git-tools.json`, '"toast"', WATCH, "removed"), r.out.join("\n"));
+    for (const removed of [paths.mod, paths.record, paths.app]) assert.ok(told(r, removed, "removed"), r.out.join("\n"));
     assert.deepEqual(paths.calls(), [`check ${paths.source}`, "status"], "the uninstall runs no herdr-app");
   });
 });
@@ -680,8 +680,8 @@ test("only a toast of agent-notification and only the watch block are removed, f
     assert.equal(fs.readFileSync(`${paths.home}/layouts/theirs.json`, "utf8"), json(theirs));
     assert.equal(fs.readFileSync(`${paths.home}/layouts/main.json`, "utf8"), shipped);
     assert.equal(fs.readFileSync(`${paths.home}/layouts/mine.json`, "utf8"), '{ "name": "mine" }\n');
-    assert.ok(r.out.includes(`${paths.home}/layouts/second.json: "toast": "agent-notification" and the watch block "agent-notification-watch" removed.`), r.out.join("\n"));
-    assert.ok(r.out.includes(`Note: ${paths.home}/layouts/theirs.json has a node "agent-notification-watch" that is not the watch block, so that node was left as it is.`), r.out.join("\n"));
+    assert.ok(told(r, `${paths.home}/layouts/second.json`, '"toast"', WATCH, "removed"), r.out.join("\n"));
+    assert.ok(told(r, `${paths.home}/layouts/theirs.json`, WATCH), r.out.join("\n"));
     assert.deepEqual(fs.readdirSync(`${paths.home}/layouts`).sort(), ["git-tools.json", "main.json", "mine.json", "second.json", "theirs.json"], "nothing left beside them");
   });
 });
@@ -695,7 +695,8 @@ test("a layout another writer changes while it is torn down keeps their change",
     const saved = { ...layoutOf(paths, "git-tools"), background: "saved by Herdr" };
     let changed = false;
     const files = { ...fs, writeFileSync: (p, ...rest) => {
-      if (!changed && typeof p === "string" && p.startsWith(`${paths.home}/layouts/.git-tools.json.`)) { changed = true; fs.writeFileSync(file, json(saved)); }
+      // The first file written beside the layout: the teardown's new text, before it goes in.
+      if (!changed && typeof p === "string" && path.dirname(p) === path.dirname(file) && p !== file) { changed = true; fs.writeFileSync(file, json(saved)); }
       return fs.writeFileSync(p, ...rest);
     } };
     const r = await uninstall(paths, { fs: files });
@@ -712,13 +713,7 @@ test("with nothing installed the uninstall succeeds and says what it did not fin
     const r = await uninstall(paths);
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.deepEqual(state(paths), before);
-    assert.deepEqual(r.out, [
-      `No layout in ${paths.home}/layouts has "toast": "agent-notification" or the watch block "agent-notification-watch".`,
-      `${paths.mod}: not found.`,
-      `${paths.record}: not found.`,
-      `${paths.app}: not found.`,
-      "Uninstalled.",
-    ]);
+    for (const missing of [`${paths.home}/layouts`, paths.mod, paths.record, paths.app]) assert.ok(told(r, missing, "not found"), r.out.join("\n"));
   });
 });
 
@@ -733,8 +728,8 @@ test("with the install record gone the uninstall still removes the mod, the app 
     assert.equal(fs.existsSync(paths.mod), false);
     assert.equal(fs.existsSync(paths.app), false);
     assert.equal(fs.readFileSync(`${paths.home}/layouts/git-tools.json`, "utf8"), json(personal()));
-    assert.ok(r.out.includes(`${paths.record}: not found.`), r.out.join("\n"));
-    assert.ok(r.out.includes(`${paths.app}: removed.`), r.out.join("\n"));
+    assert.ok(told(r, paths.record, "not found"), r.out.join("\n"));
+    assert.ok(told(r, paths.app, "removed"), r.out.join("\n"));
   });
 });
 
@@ -747,8 +742,8 @@ test("an app of another bundle ID at the app's place, and a link at the mod's pl
     const r = await uninstall(paths);
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.deepEqual(state(paths), before);
-    assert.match(r.out.join("\n"), /Note: .*Herdr Notification\.app has bundle ID com\.example\.different, not io\.github\.ukkiee\.herdr-notification, so it was left as it is\./);
-    assert.match(r.out.join("\n"), /Note: .*mods\/agent-notification is a link to .*repo\/mods\/agent-notification, so it was left as it is: remove the link yourself\./);
+    assert.ok(told(r, paths.app, "com.example.different"), r.out.join("\n"));
+    assert.ok(told(r, paths.mod, paths.source), r.out.join("\n"));
   });
 });
 
@@ -762,5 +757,102 @@ test("uninstalling then installing again gives what the first install gave", mac
     const r = await go(paths);
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.deepEqual(state(paths), first);
+  });
+});
+
+test("an app that could not be removed keeps the install record, so running again removes it at the recorded place", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    assert.equal((await go(paths)).code, 0);
+    // The record names a place other than the usual one.
+    const moved = `${paths.dir}/elsewhere/${APP.name}.app`;
+    fs.mkdirSync(path.dirname(moved));
+    fs.renameSync(paths.app, moved);
+    put(paths.record, json({ ...recordOf(paths), notifierApp: moved }));
+    let failing = true;
+    const files = { ...fs, rmSync: (p, ...rest) => {
+      if (failing && p === moved) { failing = false; throw Object.assign(new Error("operation not permitted"), { code: "EPERM" }); }
+      return fs.rmSync(p, ...rest);
+    } };
+    const first = await uninstall(paths, { fs: files });
+    assert.equal(first.code, 1, first.out.join("\n"));
+    assert.equal(fs.existsSync(moved), true);
+    const again = await uninstall(paths);
+    assert.equal(again.code, 0, again.err.join("\n"));
+    assert.equal(fs.existsSync(moved), false, "the app at the recorded place is removed");
+    assert.equal(fs.existsSync(paths.record), false);
+  });
+});
+
+test("only failure records leave the failure folder, which stays while it holds anything else", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    assert.equal((await go(paths)).code, 0);
+    // A record, one the send was still writing (the hidden name its shell writes through), and a
+    // file the person put there.
+    const failed = `${paths.home}/data/agent-notification/failed`;
+    put(`${failed}/1700000000000-o3.json`, "{}\n");
+    put(`${failed}/.1700000000001-o4.json.tmp`, "{");
+    put(`${failed}/notes.txt`, "mine\n");
+    const r = await uninstall(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(fs.existsSync(`${failed}/notes.txt`), true, "the person's file stays");
+    assert.equal(fs.readFileSync(`${failed}/notes.txt`, "utf8"), "mine\n");
+    assert.deepEqual(fs.readdirSync(failed), ["notes.txt"]);
+    assert.ok(told(r, failed, "notes.txt"), r.out.join("\n"));
+  });
+});
+
+test("the layout the install record names is torn down under a hidden name too", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, ".work", personal());
+    assert.equal((await go(paths)).code, 0);
+    assert.equal(recordOf(paths).layout, ".work");
+    const r = await uninstall(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(fs.readFileSync(`${paths.home}/layouts/.work.json`, "utf8"), json(personal()));
+  });
+});
+
+test("a layout or an install record that cannot be read is named, not taken for one without the mod", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    assert.equal((await go(paths)).code, 0);
+    const broken = `${paths.home}/layouts/broken.json`, list = `${paths.home}/layouts/list.json`;
+    put(broken, '{ "toast": "agent-notification",\n');
+    put(list, "[]\n");
+    put(paths.record, "{");
+    const r = await uninstall(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(fs.readFileSync(broken, "utf8"), '{ "toast": "agent-notification",\n');
+    assert.equal(fs.readFileSync(list, "utf8"), "[]\n");
+    assert.ok(told(r, broken), r.out.join("\n"));
+    assert.ok(told(r, list), r.out.join("\n"));
+    assert.ok(told(r, paths.record, "unreadable"), r.out.join("\n"));
+    // The app is then looked for at the usual place, and its bundle ID still checked there.
+    assert.equal(fs.existsSync(paths.app), false);
+    assert.equal(fs.existsSync(paths.record), false);
+  });
+});
+
+test("each layout torn down names what was removed and what was not found", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    assert.equal((await go(paths)).code, 0);
+    // The person took the watch block out by hand and kept the toast.
+    const file = `${paths.home}/layouts/git-tools.json`;
+    const mine = layoutOf(paths, "git-tools");
+    mine.children = mine.children.filter((n) => n.id !== WATCH);
+    put(file, json(mine));
+    const r = await uninstall(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(fs.readFileSync(file, "utf8"), json(personal()));
+    assert.ok(told(r, file, '"toast"', "removed"), r.out.join("\n"));
+    assert.ok(told(r, file, WATCH, "not found"), r.out.join("\n"));
   });
 });

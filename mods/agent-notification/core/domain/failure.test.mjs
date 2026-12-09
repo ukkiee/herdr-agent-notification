@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFailure, failureNotice, failureName, isFailureName, failedAlert } from "./failure.js";
+import { readFailure, failureNotice, failureName, failureTemp, isFailureName, isFailureFile, failedAlert } from "./failure.js";
+import { SEND_SCRIPT } from "./notifier.js";
 
 test("a record name is one the watch copy takes, stays in its folder, differs per toast and sorts oldest first", () => {
   const first = failureName(1796802334908, "o142"), same = failureName(1796802334908, "o143"), later = failureName(1796802334909, "o9");
@@ -13,6 +14,18 @@ test("a record name is one the watch copy takes, stays in its folder, differs pe
   }
   assert.notEqual(first, same);
   assert.deepEqual([later, first].sort(), [first, later]);
+});
+
+test("the failure folder's files of the mod are the records and the hidden names the send writes them under", () => {
+  for (const name of [failureName(1796802334908, "o142"), failureName(1796802334908, "../x y"), failureName(1796802334908, "")]) {
+    assert.equal(isFailureFile(name), true, name);
+    assert.equal(isFailureFile(failureTemp(name)), true, failureTemp(name));
+  }
+  // The send's shell writes the record under failureTemp's name: the two must not drift apart.
+  assert.ok(SEND_SCRIPT.includes(`"$dir/${failureTemp("$name")}"`), SEND_SCRIPT);
+  for (const name of ["notes.txt", "mine.json", "1796802334908.json", "1796802334908-o1.json.bak", ".1796802334908-o1.json", "1796802334908-o1.json.tmp", ".notes.txt.tmp", ".tmp", ""]) {
+    assert.equal(isFailureFile(name), false, name);
+  }
 });
 
 test("a record reads back the alert the toast copy put in it", () => {
