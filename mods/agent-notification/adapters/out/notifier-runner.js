@@ -1,6 +1,6 @@
 // Runs the notification app: the arguments are core/domain/notifier.js's.
 import { exec } from "herdr";
-import { DIAGNOSE_ARGS, ASK_ARGS, SEND_LIMIT_SECONDS } from "../../core/domain/notifier.js";
+import { DIAGNOSE_ARGS, ASK_ARGS, SEND_LIMIT_SECONDS, removeArgs } from "../../core/domain/notifier.js";
 
 // -diagnose answers in about 0.2 s; one that takes longer than this counts as the app not running.
 const DIAGNOSE_TIMEOUT_MS = 10000;
@@ -9,6 +9,15 @@ const DIAGNOSE_TIMEOUT_MS = 10000;
 export async function diagnose(notifier) {
   const { code, stdout } = await exec(notifier, DIAGNOSE_ARGS, { timeout: DIAGNOSE_TIMEOUT_MS });
   return { code, stdout };
+}
+
+// -remove answers in about 0.2 s, and exits 0 for a group with no notification too.
+const REMOVE_TIMEOUT_MS = 10000;
+
+// remove(notifier, terminal) → resolves once the app has removed that agent's notification, or
+//   has failed to. A failed recall has nothing to fall back to: the notification stays.
+export async function remove(notifier, terminal) {
+  try { await exec(notifier, removeArgs(terminal), { timeout: REMOVE_TIMEOUT_MS }); } catch {}
 }
 
 // ask(notifier) → the app's exit code once the person has answered macOS's question, or rejects.

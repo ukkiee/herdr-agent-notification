@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkReady, takeFailures } from "./watch.js";
+import { checkReady, takeFailures, AgentWatch, RECALL_AGAIN_MS } from "./watch.js";
+import { SEND_LIMIT_SECONDS } from "../domain/notifier.js";
 import { FALLBACK } from "../domain/alert.js";
 
 const RECORD = JSON.stringify({ notifier: "/A/n", notifierApp: "/A", notifierVersion: "3.1.0", herdrApp: "/h", layout: "git-tools" });
@@ -74,4 +75,50 @@ test("a record another copy took first is not shown; one that cannot be read is 
   assert.equal(f.shown.length, 1);
   assert.equal(f.shown[0].title, "An agent alert was not sent");
   assert.ok(f.shown[0][FALLBACK].notice);
+});
+
+// Live lists as Herdr gives them (herdr.d.ts AgentInfo, `hc ls --json`, machines()), cut to the
+// keys the watch reads.
+const live = (agents, machines = [{ name: null, layout: "ready" }]) => ({
+  agents: agents.map(([address, status, seq]) => ({ address, status, seq, pane: "p1", space: "s1", tab: "c1", app: "claude-code", focused: false })),
+  terminals: agents.map(([address]) => ({ address, state: "live" })),
+  machines,
+});
+
+test("the badge is written at the first look and then only when the count changes", () => {
+  const w = new AgentWatch();
+  assert.deepEqual(w.observe(live([["t1", "done", 1]]), 0).badge, { text: null }, "a badge left from before is cleared");
+  assert.equal(w.observe(live([["t1", "done", 1]]), 1).badge, null);
+  assert.deepEqual(w.observe(live([["t1", "blocked", 2], ["t2", "error", 3]]), 2).badge, { text: "2" });
+  assert.equal(w.observe(live([["t1", "blocked", 2], ["t2", "error", 3]]), 3).badge, null, "render and the timer seeing the same lists write once");
+  assert.deepEqual(w.observe(live([]), 4).badge, { text: null });
+});
+
+test("a recall is made again once a send started before it can no longer land", () => {
+  // A toast copy's send may still be running when the agent moves on: the app ends within the
+  // limit, or is killed a grace later.
+  assert.ok(RECALL_AGAIN_MS > SEND_LIMIT_SECONDS * 1000);
+  const w = new AgentWatch();
+  w.observe(live([["t1", "blocked", 1], ["t2", "done", 2]]), 0);
+  assert.deepEqual(w.observe(live([["t1", "working", 3]]), 1000).recall.sort(), ["t1", "t2"]);
+  assert.deepEqual(w.observe(live([["t1", "working", 3]]), 1000 + RECALL_AGAIN_MS - 1).recall, []);
+  assert.deepEqual(w.observe(live([["t1", "working", 3]]), 1000 + RECALL_AGAIN_MS).recall.sort(), ["t1", "t2"]);
+  assert.deepEqual(w.observe(live([["t1", "working", 3]]), 1000 + 2 * RECALL_AGAIN_MS).recall, [], "once again, not every time");
+});
+
+test("a recall is not made again for an agent that calls the person once more", () => {
+  const w = new AgentWatch();
+  w.observe(live([["t1", "blocked", 1]]), 0);
+  assert.deepEqual(w.observe(live([["t1", "idle", 2]]), 10).recall, ["t1"]);
+  w.observe(live([["t1", "blocked", 3]]), 20);
+  assert.deepEqual(w.observe(live([["t1", "blocked", 3]]), 10 + RECALL_AGAIN_MS).recall, []);
+});
+
+test("each address is recalled once per look", () => {
+  const w = new AgentWatch();
+  w.observe(live([["t1", "blocked", 1]]), 0);
+  w.observe(live([["t1", "working", 2]]), 1);
+  w.observe(live([["t1", "blocked", 3]]), 2);
+  // The first recall comes due as the agent turns working again.
+  assert.deepEqual(w.observe(live([["t1", "working", 4]]), 1 + RECALL_AGAIN_MS).recall, ["t1"]);
 });

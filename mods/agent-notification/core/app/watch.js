@@ -1,13 +1,58 @@
 // The watch copy's work: it lives in the layout (layout.js watchBlock) and keeps the ready state
-// that toast copies read, and shows in the window the agent alerts whose send failed.
+// that toast copies read, shows in the window the agent alerts whose send failed, recalls the
+// system notifications of agents that no longer call the person, and keeps the Dock badge.
 import { readRecord } from "../domain/install-record.js";
 import { readyState } from "../domain/ready.js";
 import { isFailureName, readFailure, failureNotice } from "../domain/failure.js";
 import { FALLBACK } from "../domain/alert.js";
+import { SEND_LIMIT_SECONDS, STOP_GRACE_SECONDS } from "../domain/notifier.js";
+import { readLists, recall, badgeText, CALM } from "../domain/recall.js";
 import { fallbackOf } from "./toast.js";
 
 // How often the ready state is checked again: notifications can be turned off at any time.
 export const CHECK_EVERY_MS = 60000;
+
+// How often the agents are looked at besides render: Herdr re-renders on every change of its live
+// lists, but whether it does for a window that cannot be seen is not known.
+export const LOOK_EVERY_MS = 1000;
+
+// A toast copy's send can still be running when its agent moves on, and land after the recall.
+// The app ends within the limit or is killed a grace later; a second is spared for the shell.
+export const RECALL_AGAIN_MS = (SEND_LIMIT_SECONDS + STOP_GRACE_SECONDS + 1) * 1000;
+
+// The watch copy's memory of the agents, kept only in that copy (Herdr's own restart starts it
+// empty). One instance serves render and the timer alike: the same lists seen twice do nothing.
+export class AgentWatch {
+  constructor() {
+    this.known = new Map();
+    this.again = new Map();
+    this.badge = undefined;
+  }
+
+  // observe({ agents, terminals, machines }, now) → { recall, badge }
+  //   The lists are Herdr's agents(), terminals() and machines(); now is epoch ms.
+  //   recall: the addresses whose system notification to remove now, each once. One recalled is
+  //     recalled once more RECALL_AGAIN_MS later, unless its agent calls the person by then.
+  //   badge: { text } to hand setBadge() (null clears it), or null when it has not changed. The
+  //     first look always writes, so a badge left by an earlier copy is put right.
+  observe(lists, now) {
+    const seen = readLists(lists);
+    const step = recall(this.known, seen);
+    this.known = step.known;
+    const out = new Set(step.recall);
+    for (const [address, due] of this.again) {
+      if (due > now) continue;
+      this.again.delete(address);
+      const agent = seen.agents.get(address);
+      if (!agent || CALM.includes(agent.status)) out.add(address);
+    }
+    for (const address of step.recall) this.again.set(address, now + RECALL_AGAIN_MS);
+    const text = badgeText(seen.blocked);
+    const badge = text === this.badge ? null : { text };
+    this.badge = text;
+    return { recall: [...out], badge };
+  }
+}
 
 // checkReady({ readRecordText, diagnose, now }) → readyState()'s { state, ask }.
 //   readRecordText() → the install record's text, or null when there is none; a rejection
