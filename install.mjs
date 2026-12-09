@@ -792,7 +792,7 @@ export async function install({ args = [], fs, run, find, download, platform, he
   }
 
   log("");
-  log(`Note: to stack Herdr's notifications as one group, set System Settings › Notifications › ${APP.name} › "Group notifications" to "By App". This installer leaves that setting as it is.`);
+  log(`Note: to stack Herdr's notifications as one group, set System Settings › Notifications › ${APP.name} › "Notification grouping" to "By Application". This installer leaves that setting as it is.`);
   log("Installed.");
   return 0;
 }

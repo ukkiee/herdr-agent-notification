@@ -25,8 +25,10 @@ Notification Center, so you see them while you work in another app.
 - **The Dock badge counts blocked agents.** The number on Herdr's Dock icon is how many
   top-level agents are blocked; sub-agents are not counted. With none, the badge goes.
 - **No sound.** Herdr plays its own sound, as its settings say.
-- **Other notifications stay in the window.** Notifications from other mods and Herdr's own
-  errors and notices show as Herdr's toast in the window, as before.
+- **Other notifications stay in the window.** Herdr's own errors and notices, and other mods'
+  notifications, show as Herdr's toast in the window, as before. A notification whose click
+  goes to an agent (`agent.focus` with a terminal) is an agent alert whoever sends it, so
+  another mod's notification like that becomes a system notification too.
 
 Herdr decides when to alert, not this mod. Herdr sends no alert for an agent you are looking at
 (the window is in front and the agent is on screen) or for a sub-agent, so neither gets a
@@ -55,8 +57,10 @@ cd herdr-agent-notification && node install.mjs
    then `/Applications` and `~/Applications`) and checks its version. It downloads
    terminal-notifier 3.1.0 from GitHub and checks the zip's SHA-256 against
    `e969d4ae20287da1ba55495ae31dcedd8e9069deb8ce4eed24f6561a5fc3e4d5`. It runs
-   `herdr-app check` on the mod. When any of these fails it stops and says
-   `Nothing was changed.`
+   `herdr-app check` on the mod, last. When a check before it fails, it stops and says
+   `Nothing was changed.` When `herdr-app check` fails, it stops with the check's report and
+   exit code, without that line; the check has written `gpui-kit.d.ts` and `jsconfig.json` into
+   the repository's `mods/agent-notification/`, as it does when it passes (git ignores them).
 2. **Builds the notification app** `~/Applications/Herdr Notification.app` from that release:
    renamed "Herdr Notification", given its own bundle ID and Herdr's icon (`Herdr.icns`), and
    signed ad hoc on your Mac. It runs on Apple silicon and Intel.
@@ -106,7 +110,7 @@ The mod checks the permission when it starts and every 60 seconds.
 
 - **Stack Herdr's notifications as one group.** By default macOS can show each agent's
   notification on its own. To stack them all under one, set **System Settings › Notifications
-  › Herdr Notification › Group notifications** to **By App**. The installer reminds you and
+  › Herdr Notification › Notification grouping** to **By Application**. The installer reminds you and
   leaves this setting to you.
 - **Click a notification** to bring Herdr to the front on that agent.
 - **Banners or alerts, and the lock screen**, are set in the same place in System Settings.
@@ -159,11 +163,12 @@ started.
 a layout Herdr ships, one with another toast mod, or one you switched to after installing. Run
 `node install.mjs` and read its notes.
 
-**Notifications pile up one per agent instead of in one stack.** Set Group notifications to By
-App (see [Use](#use)).
+**Notifications pile up one per agent instead of in one stack.** Set Notification grouping to
+By Application (see [Use](#use)).
 
 **The installer stops.** It says why, and `Nothing was changed.` when it stopped before
-writing:
+writing. A failed `herdr-app check` shows the check's own report instead (see
+[Install](#install)):
 
 - **`herdr-app not found on PATH`**: start Herdr once, put `~/.local/bin` on your `PATH`,
   run it again.

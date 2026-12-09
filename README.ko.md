@@ -24,8 +24,9 @@
 - **Dock 배지가 막힌 에이전트 수를 셉니다.** Herdr Dock 아이콘의 숫자는 막힘 상태인 최상위
   에이전트 수이고, sub-agent는 세지 않습니다. 하나도 없으면 배지가 사라집니다.
 - **소리는 없습니다.** 소리는 Herdr 설정대로 Herdr가 냅니다.
-- **다른 알림은 창 안에 그대로 뜹니다.** 다른 mod의 알림과 Herdr의 오류·안내는 지금처럼 창 안
-  토스트로 보입니다.
+- **다른 알림은 창 안에 그대로 뜹니다.** Herdr의 오류·안내와 다른 mod의 알림은 지금처럼 창 안
+  토스트로 보입니다. 다만 누르면 에이전트로 가는 알림(터미널을 가리키는 `agent.focus`)은 누가
+  보냈든 에이전트 알림이므로, 다른 mod가 보낸 그런 알림도 시스템 알림이 됩니다.
 
 언제 알릴지는 이 mod가 아니라 Herdr가 정합니다. Herdr는 사람이 보고 있는 에이전트(창이 앞에
 있고 그 에이전트가 화면에 보임)와 sub-agent에는 알림을 내지 않으므로, 둘 다 시스템 알림도
@@ -53,8 +54,10 @@ cd herdr-agent-notification && node install.mjs
 1. **쓰기 전에 확인합니다.** 번들 ID `dev.herdr.app`로 Herdr를 찾고(Spotlight, 그다음
    `/Applications`와 `~/Applications`) 버전을 봅니다. terminal-notifier 3.1.0을 GitHub에서
    받아 zip의 SHA-256이 `e969d4ae20287da1ba55495ae31dcedd8e9069deb8ce4eed24f6561a5fc3e4d5`인지
-   봅니다. mod에 `herdr-app check`를 돌립니다. 하나라도 실패하면 멈추고 `Nothing was changed.`를
-   찍습니다.
+   봅니다. 마지막으로 mod에 `herdr-app check`를 돌립니다. 그 앞의 확인이 실패하면 멈추고
+   `Nothing was changed.`를 찍습니다. `herdr-app check`가 실패하면 그 문구 없이 check의 보고와
+   종료 코드로 멈춥니다. 이때 check가 저장소의 `mods/agent-notification/` 폴더에 쓴
+   `gpui-kit.d.ts`, `jsconfig.json` 파일은 남습니다. 통과할 때도 쓰는 파일이고, git은 무시합니다.
 2. **알림 앱** `~/Applications/Herdr Notification.app`을 그 릴리스로 만듭니다. 이름을 "Herdr
    Notification"으로 바꾸고, 자체 번들 ID와 Herdr 아이콘(`Herdr.icns`)을 주고, 이 Mac에서 ad-hoc
    서명합니다. Apple Silicon과 Intel에서 모두 돕니다.
@@ -157,6 +160,7 @@ node install.mjs --uninstall
 ([사용](#사용) 참고).
 
 **설치 스크립트가 멈춥니다.** 이유를 찍고, 쓰기 전에 멈췄으면 `Nothing was changed.`를 찍습니다.
+`herdr-app check`가 실패하면 그 대신 check의 보고를 보여 줍니다([설치](#설치) 참고).
 
 - **`herdr-app not found on PATH`**: Herdr를 한 번 켜고 `~/.local/bin`을 `PATH`에 넣은 뒤 다시
   실행하세요.

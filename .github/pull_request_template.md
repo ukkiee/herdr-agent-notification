@@ -11,9 +11,14 @@
 
 <!-- Which steps, on which Mac (Apple silicon or Intel), and what you saw. -->
 
+## Screenshots
+
+<!-- For a change on screen (a toast in the window, a notification, System Settings): before and after. Delete this section otherwise. -->
+
 ## Checklist
 
 - [ ] Tests added or changed for the new or changed logic
 - [ ] README.md and README.ko.md updated, both, with the same sections and numbers (when behavior changed)
 - [ ] RECIPE.md updated (when how it is built or what to check changed)
 - [ ] GLOSSARY.md terms used, and new terms added there
+- [ ] A record added in docs/adr/ (when a decision is hard to reverse)

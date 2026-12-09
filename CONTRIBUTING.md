@@ -93,7 +93,7 @@ app. [RECIPE.md](RECIPE.md)'s "Done when" lists what to check.
 
 ## Keep the docs in step
 
-When what the mod or the installer does changes, change the docs in the same pull request:
+When what the mod or the installer does changes, change the docs in the same commit:
 
 - **README.md and README.ko.md, both.** No test compares them, so keep their sections and the
   numbers in them the same by hand.

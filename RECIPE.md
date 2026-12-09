@@ -45,12 +45,14 @@ The send (notifier.js) runs, through `/bin/sh -c`:
 
 ```
 <notifier> -title \<title> -message \<body or title> -group agent-notification:<address>
-           -execute '<herdr-app>' do agent.focus --terminal '<address>' -activate dev.herdr.app
+           -execute <click command> -activate dev.herdr.app
 ```
 
 - **No sound argument.** Herdr plays its own sound.
 - **One leading backslash on every shown text**, which terminal-notifier takes off.
-- **POSIX single quotes** around the `herdr-app` path and the address in the click command.
+- **The click command is one argument** after `-execute` (notifier.js `clickCommand`), run
+  through `/bin/sh -c` when the notification is clicked: `'<herdr-app>' do agent.focus --terminal
+  '<address>'`, with POSIX single quotes around the `herdr-app` path and the address.
 - **A 5 s limit** (`SEND_LIMIT_SECONDS`) kept by the shell itself: at the limit a watchdog writes
   a `timeout` failure record, sends TERM, and KILL 1 s later. A non-zero exit writes an `exit`
   record with the code. Records go to `<app home>/data/agent-notification/failed/<ms>-<overlay>.json`,
@@ -136,8 +138,9 @@ terminal-notifier:
 - **A value starting with `[`, `(`, `{`, `"`, `<` or `-` is misread** (the title then
   shows "Terminal"), and one leading backslash is always taken off. So every shown text gets
   one.
-- **`-diagnose` and a send exit 3** when notifications are off, and also before the person has
-  answered macOS's first question. A notice has to fit both cases.
+- **`-diagnose` exits 3** when notifications are off, and also before the person has answered
+  macOS's first question. A notice has to fit both cases. A send exits 3 when they are off; one
+  sent before the answer waits for it.
 - **An app that never sent a notification is not asked about and not listed** in System
   Settings › Notifications; `-diagnose` then says `authorization not requested yet`.
 - **`-remove` exits 0 for a group with no notification.**
@@ -148,8 +151,8 @@ terminal-notifier:
 
 macOS:
 
-- **Group notifications: Automatic** can stack each agent's notification on its own; **By
-  App** stacks them as one. The installer only says so.
+- **Notification grouping: Automatic** can stack each agent's notification on its own; **By
+  Application** stacks them as one. The installer only says so.
 - **Removing the app** leaves the notifications already in Notification Center and the Dock
   badge as they were.
 
@@ -166,15 +169,19 @@ Measured on 2026-12-09 on an Apple silicon Mac (macOS 27, Herdr 0.1.21) and an I
 - **Closing before the send** was chosen over keeping the copy open. Kept open until the send
   ended, Herdr drew the empty card every time (10 of 10, about 118 ms). Checking the app and the
   record first, then closing, still showed it 4 times in 10, and the check took up to 4.6 s
-  when Herdr was busy. Closing at once in `init`: 0 of 10. In every case the app still ran to
-  its end and the notification arrived. With the finished mod: 1 of 10 alerts, 1 of 511 frames.
+  when Herdr was busy. Closing at once in `init`: 0 of 10. After the copy closed, the app still ran to its end with
+  exit 0 in 25 of 25 sends when kept open and 25 of 25 when closed at once; checking first gave
+  24 of 25, and the 25th left no record, cause unknown. With the finished mod: 1 of 10 alerts, 1
+  of 511 frames.
 - **terminal-notifier 3.1.0, renamed**, works on both Macs: permission, `-group` replacing,
   `-remove`, and on the Apple silicon Mac a click running `agent.focus` and bringing Herdr to
   the front. A click on the Intel Mac was not tried; the command it runs worked there when run
   by hand.
 - **No quarantine**: the zip Node downloads runs on both Macs.
-- **Notifications off** shows as exit 3 from `-diagnose` and from a send ("Notifications are
-  turned off for this application."), and also before the first question is answered.
+- **Notifications off** shows as exit 3 from `-diagnose` (`authorization denied`) and from a
+  send ("Notifications are turned off for this application."). Before the first question was
+  answered, `-diagnose` also said `authorization denied` with exit 3, while the first send on the
+  Intel Mac waited for the answer (349 s) and then exited 0.
 - **The watch block** starts as a 0 px block and leaves no mark on screen; a hidden block never
   started.
 - **Re-checking**: in 55 status changes `render` saw each one before a 1 s timer. With the
@@ -187,9 +194,9 @@ Measured on 2026-12-09 on an Apple silicon Mac (macOS 27, Herdr 0.1.21) and an I
 
 ## Done when
 
-Each step is one check by hand, on each Mac, from nothing installed to uninstalled. Run the
-commands in a terminal in Herdr unless a step says otherwise. Text in `code` is a command to
-run, or what the screen or a command prints.
+Each step is one check by hand, on each Mac, from nothing installed to uninstalled, in this
+order: a step starts from what the steps before it left, and says so where it matters. Text in
+`code` is a command to run, or what the screen or a command prints.
 
 Set up:
 
@@ -197,18 +204,64 @@ Set up:
   build whose `herdr-app --version` is 0.1.16 or newer.
 - **`herdr-app` on `PATH`**, **Node**, and this repository cloned.
 - **Herdr's sounds off** in Herdr's settings, so a sound can only come from the notification.
-- **`L`**: the layout file in use, `~/.config/herdr-app/layouts/<name>.json`, `<name>` being
-  the `layout` that `herdr-app status` prints.
-- **A test agent**: a terminal in Herdr that reports a status. Define this in its shell, then
-  `st blocked`, `st working`, `st idle` or `st error` sets its status:
+- **A space for the checks**: `herdr-app do space.new --name "[check] space"`, with three tabs:
+  check-a, check-b and a helper. Run the commands below in the helper tab, in the repository's
+  folder, unless a step says otherwise.
+- **The helper's shell** keeps a new folder for what this run sets aside, the layout file in
+  use, and `same`, which compares two layout files as JSON values (key order and indents don't
+  count; with `installed`, the second one must also have the toast and the watch block, which
+  are then left out of the comparison). `<name>` is the `layout` that `herdr-app status`
+  prints:
 
   ```sh
-  st() { printf '\033]7501;state=%s:app=check-a\007' "$1"; }
+  K=$(mktemp -d)
+  L=~/.config/herdr-app/layouts/<name>.json
+  same() {
+    node -e '
+      const fs = require("fs"), { isDeepStrictEqual } = require("util");
+      const read = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+      const bare = ({ toast, ...rest }) => (toast == null ? rest : { toast, ...rest });
+      const [before, now, mode] = process.argv.slice(1);
+      const a = bare(read(before)), b = bare(read(now));
+      let added = true;
+      if (mode === "installed") {
+        const watch = { id: "agent-notification-watch", type: "block", size: { px: 0 },
+          content: { mod: "agent-notification", props: { role: "watch" } } };
+        added = b.toast === "agent-notification" && isDeepStrictEqual(b.children?.at(-1), watch);
+        if (added) {
+          delete b.toast;
+          b.children = b.children.slice(0, -1);
+        }
+      }
+      console.log(added && isDeepStrictEqual(a, b) ? "same" : "different");
+    ' "$@"
+  }
   ```
 
-  Put it in a space named `[check] space`. A second one, `check-b`, is the same with
-  `app=check-b`. "Not looking" below means another app is in front, or Herdr shows another
-  tab: run `sleep 5; st blocked` and switch away within 5 seconds.
+- **Two test agents**, in check-a's and check-b's tabs. A status lasts only while the program
+  that printed it runs (at the shell's prompt Herdr clears it), so the test agent is a program
+  that keeps running. Define this in each tab's shell:
+
+  ```sh
+  agent() {
+    sh -c 'while read -r line; do
+      for word in $line; do
+        case $word in
+          [0-9]*) sleep "$word" ;;
+          working|blocked|idle|done|error) printf "\033]7501;state=%s:app=%s\007" "$word" "$0" ;;
+        esac
+      done
+    done' "$1"
+  }
+  ```
+
+  In check-a's tab, `echo "$HC_TERMINAL_ID"` prints check-a's address (as `t6wk`); note it for
+  step 22. Then run `agent check-a` there and `agent check-b` in check-b's tab. Each line you
+  then type into one sets its status, word by word: `working`, `blocked`, `idle` or `error`,
+  and a number waits that many seconds first, so `working 5 blocked` sets `working`, then
+  `blocked` 5 seconds later. Leave both running until the end.
+- **"Not looking"** below means another app is in front, or Herdr shows another tab. A line
+  that starts with a wait, such as `5 blocked`, gives you that long to switch away.
 - **Other agents**: the badge numbers below assume no other agent in Herdr is blocked; add any
   that are.
 
@@ -218,8 +271,8 @@ Set up:
    `~/.config/herdr-app/mods/agent-notification` is there, run `node install.mjs --uninstall`
    first (it ends `Uninstalled.`). Then `ls ~/Applications/Herdr\ Notification.app
    ~/.config/herdr-app/mods/agent-notification ~/.config/herdr-app/data/agent-notification`
-   says `No such file or directory` for all three, and `grep -c agent-notification L` prints
-   `0`. Copy `L` aside: `cp L ~/an-layout-before.json`.
+   says `No such file or directory` for all three, and `grep -c agent-notification "$L"` prints
+   `0`. Copy the layout aside: `cp "$L" "$K/layout-before.json"`.
 2. **The pinned release is the real one.**
    `curl -sL https://github.com/julienXX/terminal-notifier/releases/download/3.1.0/terminal-notifier-3.1.0.zip | shasum -a 256`
    prints `e969d4ae20287da1ba55495ae31dcedd8e9069deb8ce4eed24f6561a5fc3e4d5`.
@@ -234,21 +287,22 @@ Set up:
    left as it is. Clone it, then run this again: herdr-app do layout.clone --name main` and ends
    `Installed.`. `ls ~/.config/herdr-app/layouts/` lists the same files as before. Switch back
    with `herdr-app do layout.switch --name <name>`.
-5. **No window, no layout.** Quit Herdr (cmd-Q) and run `node install.mjs` from Terminal.app:
-   it prints ``Note: no Herdr window answered `herdr-app status`, so no layout was set up. Open
-   Herdr, then run this again.`` and ends `Installed.`. `diff ~/an-layout-before.json L`
-   prints nothing. Open Herdr again.
+5. **No window, no layout.** Quit Herdr (cmd-Q) and run `node install.mjs` from Terminal.app,
+   in the repository's folder: it prints ``Note: no Herdr window answered `herdr-app status`, so
+   no layout was set up. Open Herdr, then run this again.`` and ends `Installed.`. Open Herdr
+   again; in the helper tab, `same "$K/layout-before.json" "$L"` prints `same`.
 6. **The personal layout is set up.** `node install.mjs` prints `check passed`, a line for the
    app (`built from terminal-notifier 3.1.0 with <Herdr.app>'s icon.` or
    `already the same.`), `N files updated, M already the same.`, the record's line,
-   `L: "toast": "agent-notification" and the watch block "agent-notification-watch" set up.`,
-   the note about `"Group notifications"` and `"By App"`, and `Installed.`; `echo $?` prints
-   `0`. A Herdr release prints no `Warning:`. A source build prints `Warning: <Herdr.app> is a
-   source build (version 0.0.1), ... herdr-app says '<its version>'. Going on.`
-7. **Only the toast and the watch block were added.** `diff ~/an-layout-before.json L` shows
-   only `"toast": "agent-notification"` and the block with `"id": "agent-notification-watch"`,
-   `"size": {"px": 0}` and `"props": {"role": "watch"}`. The watch block leaves no mark on
-   screen.
+   `<L>: "toast": "agent-notification" and the watch block "agent-notification-watch" set up.`,
+   the note about `"Notification grouping"` and `"By Application"`, and `Installed.`;
+   `echo $?` prints `0`. A Herdr release prints no `Warning:`. A source build prints
+   `Warning: <Herdr.app> is a source build (version 0.0.1), ... herdr-app says '<its version>'. Going on.`
+7. **Only the toast and the watch block were added.**
+   `same "$K/layout-before.json" "$L" installed` prints `same`: the layout now has
+   `"toast": "agent-notification"`, and as its root's last child the block with
+   `"id": "agent-notification-watch"`, `"size": {"px": 0}` and `"props": {"role": "watch"}`,
+   and nothing else changed. The watch block leaves no mark on screen.
 8. **The app is ours, universal and signed ad hoc.** With
    `A=~/Applications/Herdr\ Notification.app`:
    `plutil -extract CFBundleIdentifier raw "$A/Contents/Info.plist"` prints
@@ -267,81 +321,106 @@ Set up:
 
 ### Agent alerts
 
-11. **Blocked, Herdr behind.** With another app in front, the test agent goes `blocked`: a
-    notification from Herdr Notification with Herdr's icon shows `check-a needs you` and
-    `[check] space / <tab>`, the `[` included, and makes no sound. Herdr's window shows no card
-    for it. The Dock badge shows `1`.
+11. **Blocked, Herdr behind.** Both test agents have no status yet. Type `5 blocked` into
+    check-a and bring another app to the front: a notification from Herdr Notification with
+    Herdr's icon shows `check-a needs you` and `[check] space / <tab>`, the `[` included, and
+    makes no sound. Herdr's window shows no card for it. The Dock badge shows `1`.
 12. **The click.** Click that notification: Herdr comes to the front, showing check-a's tab with
     check-a focused.
-13. **Blocked, Herdr in front.** In check-a's terminal, `st working`, then `sleep 5; st blocked`,
+13. **Blocked, Herdr in front.** check-a is still `blocked`. Type `working 5 blocked` into it
     and switch Herdr to another tab, keeping Herdr in front: a system notification shows; the
     window shows no card.
-14. **Looking: no alert.** With check-a's tab shown and Herdr in front, `st working`, then
-    `st blocked`: no system notification, and Notification Center has none from check-a.
-15. **One per agent.** Not looking, check-a goes `blocked`, then `idle` (`sleep 5; st blocked;
-    sleep 8; st idle`): `check-a needs you` is replaced by `check-a finished`, and
-    Notification Center holds one notification for check-a, not two. An alert from check-b is a
-    notification of its own and leaves check-a's in place.
+14. **Looking: no alert.** Show check-a's tab with Herdr in front. Type `working`; within a few
+    seconds step 13's notification leaves Notification Center. Then type `blocked`, staying on
+    the tab: no system notification, and Notification Center has none from check-a.
+15. **One per agent.** check-a is `blocked` from step 14. Type `working 5 blocked 8 idle` into it
+    and look away: `check-a needs you` arrives and about 8 seconds later is replaced by
+    `check-a finished`, and Notification Center holds one notification for check-a, not two.
+    Then type `5 blocked` into check-b and look away: it is a notification of its own and
+    leaves check-a's in place.
 16. **A real agent.** Start a coding agent in Herdr and give it a task that needs your
     permission; switch away before it asks: its notification shows `<agent> needs you`, and a
     click brings Herdr to it.
-17. **A remote agent.** When Herdr shows a space on another machine, run the test agent there:
-    its notification arrives and a click shows it. Note whether the other Mac shows it too.
+17. **A remote agent.** When Herdr shows a space on another machine, run a test agent there (as
+    in Set up, with `agent check-r`) and type `5 blocked`, looking away: its notification
+    arrives and a click shows it. Note whether the other Mac shows it too.
 
 ### Recall and badge
 
-18. **Working again.** Not looking, `sleep 5; st blocked; sleep 10; st working`: the
+18. **Working again.** Not looking, type `working 5 blocked 10 working` into check-a: the
     notification shows, then leaves Notification Center within a few seconds of `working`.
-19. **Seen after finishing.** Not looking, `sleep 5; st working; sleep 1; st idle`:
-    `check-a finished` arrives. Then show its tab with Herdr in front: Herdr turns it `idle` and its notification leaves Notification Center
-    within a few seconds.
-20. **Blocked and finished keep it.** After `check-a finished` arrives, `sleep 5; st blocked`
-    while not looking: the notification is replaced, not removed.
-21. **Closed.** With check-a's notification in Notification Center, close its tab: the
-    notification leaves within a few seconds and the badge goes.
-22. **The count.** check-a and check-b both `blocked`: the badge shows `2`. A sub-agent:
-    in check-a's terminal, `hc run --bg -- sh -c "printf '\033]7501;state=blocked:app=check-sub\007'; sleep 600"`;
-    `herdr-app ls` lists it under check-a; the badge stays `2` and no notification comes for
-    it. `st error` in check-b: the badge stays `2`. check-a and check-b `working`: the badge
-    goes. End the sub-agent with `hc kill <its address>`.
-23. **Herdr restarts.** With check-a `blocked` and its notification in Notification Center,
-    quit Herdr (cmd-Q) and open it again: after 10 seconds the notification is still there and
-    the badge shows `1` again. Then `st working`: it leaves.
+19. **Seen after finishing.** check-a is `working` from step 18. Type `5 idle` and look away:
+    `check-a finished` arrives. Then show its tab with Herdr in front: Herdr turns it `idle`
+    and its notification leaves Notification Center within a few seconds.
+20. **Blocked and finished keep it.** Type `working 5 idle 10 blocked` into check-a and look
+    away: `check-a finished` arrives, and about 10 seconds later it is replaced by
+    `check-a needs you`, not removed; Notification Center holds one notification for check-a
+    throughout.
+21. **Closed.** Open a fourth tab in `[check] space`, define `agent` there as in Set up, run
+    `agent check-c` and type `5 blocked`, looking away: its notification arrives and the badge
+    goes up by one. Close that tab: the notification leaves within a few seconds and the badge
+    goes back down by one. check-a and check-b go on, as nothing else uses that tab.
+22. **The count.** Type `blocked` into check-a and into check-b, whatever they were: the badge
+    shows `2`. Then give check-a a sub-agent with a pane in check-a's tab, from the helper, with
+    `<check-a>` the address noted in Set up:
+
+    ```sh
+    A=<check-a>
+    label() { hc get "$A" --json | node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).labels["herdr." + process.argv[1]])' "$1"; }
+    hc run --bg --no-notify --parent "$A" --label herdr.space="$(label space)" --label herdr.tab="$(label tab)" -- sh -c "printf '\033]7501;state=blocked:app=check-sub\007'; sleep 600"
+    ```
+
+    It prints `<its address> started`. The labels name check-a's space and tab, so its pane
+    opens there and nowhere else; with a pane, Herdr lists it in `agents()`, and only the mod's
+    rule for sub-agents keeps it out of the count. `--no-notify` keeps `hc` from typing notes
+    into check-a. Check: check-a's tab shows a second pane, check-sub, `blocked`;
+    `herdr-app ls` lists its address in check-a's `sub_agents`; the badge stays `2` and no
+    notification comes for it. Type `error` into check-b: the badge stays `2`. Type `working`
+    into check-a and check-b: the badge goes. End the sub-agent with `hc kill <its address>`:
+    its pane closes.
+23. **Herdr restarts.** Type `5 blocked` into check-a and look away. With its notification in
+    Notification Center, quit Herdr (cmd-Q) and open it again: after 10 seconds the notification
+    is still there and the badge shows `1` again. Then type `working`: it leaves.
 
 ### When the app can't send
 
 24. **Notifications off.** Turn Allow notifications off for Herdr Notification in System
-    Settings › Notifications. Wait 60 seconds. With Herdr in front on another tab, check-a goes
-    `blocked`: a card in the window shows the title, the body and
+    Settings › Notifications. Wait 60 seconds. Type `working 5 blocked` into check-a and switch
+    Herdr to another tab, keeping Herdr in front: a card in the window shows the title, the body
+    and
     `Notifications are off or not yet allowed: System Settings › Notifications › Herdr Notification.`;
     no system notification. A click on the card shows check-a. Turn notifications on, wait 60
-    seconds: the next alert is a system notification again.
-25. **App moved away.** `mkdir ~/an-aside && mv ~/Applications/Herdr\ Notification.app ~/an-aside/`,
-    then an alert
-    as in step 24: a card shows with `Herdr Notification cannot run: run node install.mjs again.`
-    (or, before the next check, `Herdr Notification failed (exit 127).`), and no system
-    notification. Move it back
-    (`mv ~/an-aside/Herdr\ Notification.app ~/Applications/ && rmdir ~/an-aside`), wait 60
-    seconds: alerts are system notifications again.
+    seconds, and type `working 5 blocked` again, switching away: this alert is a system
+    notification.
+25. **App moved away.** `mv ~/Applications/Herdr\ Notification.app "$K"/`, then an alert as in
+    step 24 (`working 5 blocked`, switching tabs): a card shows with
+    `Herdr Notification cannot run: run node install.mjs again.` (or, before the next check,
+    `Herdr Notification failed (exit 127).`), and no system notification. Move it back
+    (`mv "$K/Herdr Notification.app" ~/Applications/`), wait 60 seconds: the next alert is a
+    system notification again.
 26. **The send's limit and its records pass their tests.** `bun test ./mods/agent-notification/core`
     ends with `0 fail`. Among them: an app that runs past 5 s leaves a `timeout` record, a
     non-zero exit leaves one with its code, and each record is shown once as a fallback toast.
 
 ### General notifications
 
-27. **Drawn in the window, as Herdr draws them.** Make a mod that posts two:
+27. **Drawn in the window, as Herdr draws them.** Make a mod that posts three, in a folder this
+    run makes (`mkdir` stops with `File exists` when an `an-check` folder is already there:
+    then pick another name and use it below):
 
     ```sh
-    mkdir -p ~/.config/herdr-app/mods/an-check
-    printf '{ "place": "none" }\n' > ~/.config/herdr-app/mods/an-check/mod.json
-    cat > ~/.config/herdr-app/mods/an-check/main.js <<'EOF'
+    M=~/.config/herdr-app/mods/an-check
+    mkdir "$M"
+    printf '{ "place": "none" }\n' > "$M/mod.json"
+    cat > "$M/main.js" <<'EOF'
     import { View, div } from "gpui-kit";
     import { notify } from "herdr";
 
     export default class Check extends View {
       init() {
-        notify({ title: "Check: general", body: "line 1\nline 2\nline 3\nline 4\nline 5", level: "success", action: { name: "space.new", args: { name: "an-check-clicked" } } });
-        notify({ title: "Check: login", body: "an-check needs login; run hc machine login an-check", level: "warning" });
+        notify({ title: "Check: general", body: "line 1\nline 2\nline 3\nline 4\nline 5", level: "success", timeout: 60000, action: { name: "space.new", args: { name: "an-check-clicked" } } });
+        notify({ title: "Check: login", body: "an-check needs login; run hc machine login an-check", level: "warning", timeout: 60000 });
+        notify({ title: "Check: icon", body: "closes by itself after 3 s", level: "info", icon: "icons/agent.svg", timeout: 3000 });
       }
 
       render() {
@@ -352,30 +431,35 @@ Set up:
     herdr-app do tab.new --mod an-check
     ```
 
-    Two cards show in the window, and no system notification. "Check: general" has a colored
+    `"place": "none"` matters: without it Herdr adds a block for the mod to the layout in use and
+    writes the file. When `tab.new` says `no mod "an-check"`, Herdr hasn't seen the folder yet:
+    run it again a second later. Three cards show in the window, and no system notification.
+    "Check: icon" shows Herdr's agent icon where the others have a colored dot, and closes by
+    itself about 3 seconds after it shows, before the other two. "Check: general" has a colored
     dot, its title and its first lines; the lines that don't fit the 340×72 card are cut. The
     login card shows `an-check needs a login: run`, `hc machine login an-check` and `Copy`.
     Click `Copy`: it says `Copied` and `pbpaste` prints `hc machine login an-check`. Click
     the general card: a space `an-check-clicked` opens and the card closes. Clean up: close that
-    space and the `an-check` tab, then `rm -r ~/.config/herdr-app/mods/an-check`.
+    space and the `an-check` tab, then remove what this step made and the two files Herdr wrote
+    when it loaded the mod:
+    `rm "$M/mod.json" "$M/main.js" "$M/gpui-kit.d.ts" "$M/jsconfig.json" && rmdir "$M"`.
 
 ### Install again and uninstall
 
 28. **A second install changes nothing.** `node install.mjs` prints `<app>: already the same.`,
     `0 files updated, N already the same.`, `<record>: already the same.`,
-    `L: already set up.` and `Installed.`. `grep -c '"agent-notification-watch"' L` prints
-    `1`, `grep -c '"toast": "agent-notification"' L` prints `1`. Notifications are still
-    allowed.
+    `<L>: already set up.` and `Installed.`. `same "$K/layout-before.json" "$L" installed` prints
+    `same`: one toast and one watch block, as after step 7. Notifications are still allowed.
 29. **Uninstall removes what it put there.** `node install.mjs --uninstall` prints
-    `L: "toast": "agent-notification" and the watch block "agent-notification-watch" removed.`,
+    `<L>: "toast": "agent-notification" and the watch block "agent-notification-watch" removed.`,
     `removed.` for the mod's folder, the app and the record, and `Uninstalled.`; `echo $?`
-    prints `0`. `diff ~/an-layout-before.json L` prints nothing, unless you changed the
+    prints `0`. `same "$K/layout-before.json" "$L"` prints `same`, unless you changed the
     layout meanwhile. The three paths of step 1 are gone again.
-30. **After uninstalling.** Not looking, check-a goes `blocked`: Herdr shows its own toast, and
-    no system notification comes. Notifications already in Notification Center stay, and so
-    does the Dock badge's number; both are expected.
+30. **After uninstalling.** Type `working 5 blocked` into check-a and look away: Herdr shows its
+    own toast, and no system notification comes. Notifications already in Notification Center
+    stay, and so does the Dock badge's number; both are expected.
 31. **Uninstalling again.** `node install.mjs --uninstall` prints `not found` for each, and
     `Uninstalled.`; `echo $?` prints `0`.
 
-Clean up: close the test agents' space, `rm ~/an-layout-before.json`, and turn Herdr's sounds
-back on.
+Clean up: close `[check] space` (it ends the test agents), remove what this run set aside with
+`rm "$K/layout-before.json" && rmdir "$K"`, and turn Herdr's sounds back on.

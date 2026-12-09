@@ -158,7 +158,7 @@ test("a first install finds Herdr in ~/Applications by bundle ID, builds Herdr N
     assert.ok(r.out.some((l) => l.startsWith("Note: no Herdr window answered `herdr-app status`")), r.out.join("\n"));
     assert.deepEqual(fs.readdirSync(paths.apps.user).sort(), ["Herdr Notification.app", "Herdr.app"], "nothing left beside the app");
     assert.deepEqual(fs.readdirSync(`${paths.dir}/tmp`), [], "the build folder is removed");
-    assert.match(r.out.at(-2), /"Group notifications" to "By App"/);
+    assert.match(r.out.at(-2), /"Notification grouping" to "By Application"/);
     assert.equal(r.out.at(-1), "Installed.");
   });
 });
