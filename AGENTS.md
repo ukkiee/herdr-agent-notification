@@ -4,7 +4,11 @@ A Herdr mod that sends Herdr's agent alerts (an agent needs you, or finished whi
 
 ## Docs
 
-- `GLOSSARY.md`: the project's vocabulary. Use these terms in code and docs.
+- `README.md` and `README.ko.md`: for people who use the mod (install, use, uninstall, troubleshooting, the terminal-notifier notice). Keep the two with the same sections and numbers.
+- `RECIPE.md`: how the mod is built, what to watch out for, the Phase 0 results, and "Done when", the checklist run by hand on an Apple silicon Mac and an Intel Mac.
+- `CONTRIBUTING.md`, `CONTRIBUTING.ko.md` and `.github/pull_request_template.md`: setup, checks and pull request rules for contributors.
+- `GLOSSARY.md`: the project's vocabulary, with each term's English name. Use these terms in code and docs.
+- When what the mod or the installer does changes, update both READMEs, RECIPE and GLOSSARY in the same commit. These public docs carry no personal paths, machine names or links to the local-only docs below.
 - Wiki: `docs/wiki/index.md` holds decisions and facts that outlast one session. It is local only (excluded through `.git/info/exclude`); skip it when it isn't there.
 - The Herdr mod authoring guide is outside this repo, at `~/.config/herdr-app/AGENTS.md`. Read it before writing mod code.
 
