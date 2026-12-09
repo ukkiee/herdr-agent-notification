@@ -1,9 +1,10 @@
 // Installs or updates Agent Notification. Run it again after `git pull`.
 //
-//   node install.mjs    the mod into $HERDR_APP_HOME, else ~/.config/herdr-app, and the
-//                       notification app "Herdr Notification" into ~/Applications
+//   node install.mjs               the mod into $HERDR_APP_HOME, else ~/.config/herdr-app, and
+//                                  the notification app "Herdr Notification" into ~/Applications
+//   node install.mjs --uninstall   removes what an install put there, and nothing else
 //
-// It takes no arguments: any argument is refused before anything is looked at.
+// Any other argument is refused before anything is looked at.
 //
 // Needs Node only, with macOS's own mdfind, plutil, ditto and codesign: bun and the
 // repository's node_modules are for development. The layout Herdr shows, when it is a personal
@@ -15,6 +16,7 @@ import { createHash } from "node:crypto";
 // the mod too, so both sides take them from one place.
 import { MOD, RECORD, installRecord, readRecord } from "./mods/agent-notification/core/domain/install-record.js";
 import { TOAST_MOD, WATCH_ID, watchBlock, isWatch } from "./mods/agent-notification/core/domain/layout.js";
+import { FAILED } from "./mods/agent-notification/core/domain/failure.js";
 
 export { MOD };
 
@@ -357,6 +359,10 @@ function nodesWithId(node, id, found = []) {
   return found;
 }
 
+// Whether a node with the watch block's id is the block an install put there. Herdr may write the
+// block back with fields of its own (a saved size), so only what makes it the watch block counts.
+const isWatchNode = (node) => node.type === "block" && node.content?.mod === TOAST_MOD && isWatch(node.content?.props);
+
 // setUpLayout(text) → what setting up the layout file's `text` takes:
 //   { text }: the layout with "toast": "agent-notification" and the watch block added to the
 //   root's children, whichever was missing, and a hidden watch block shown, as a hidden block
@@ -370,10 +376,7 @@ export function setUpLayout(text) {
   if (!isObject(layout)) return { refused: "is not a JSON object" };
   if (layout.toast !== undefined && layout.toast !== null && layout.toast !== TOAST_MOD) return { refused: `already has "toast": ${JSON.stringify(layout.toast)}` };
   const watch = nodesWithId(layout, WATCH_ID);
-  // Herdr may write the block back with fields of its own (a saved size), so only what makes it
-  // the watch block is compared.
-  const ours = (node) => node.type === "block" && node.content?.mod === TOAST_MOD && isWatch(node.content?.props);
-  if (!watch.every(ours)) return { refused: `has a node "${WATCH_ID}" that is not the watch block` };
+  if (!watch.every(isWatchNode)) return { refused: `has a node "${WATCH_ID}" that is not the watch block` };
   const hidden = watch.filter((node) => node.hidden === true);
   if (watch.length > 0 && hidden.length === 0 && layout.toast === TOAST_MOD) return { already: true };
   if (watch.length === 0 && (!["row", "column"].includes(layout.type) || !Array.isArray(layout.children))) {
@@ -383,6 +386,41 @@ export function setUpLayout(text) {
   const next = { ...layout, toast: TOAST_MOD };
   if (watch.length === 0) next.children = [...layout.children, watchBlock()];
   return { text: JSON.stringify(next, null, 2) + "\n" };
+}
+
+// tearDownLayout(text) → what removing this mod from the layout file's `text` takes:
+//   { text, toast, watch, foreign }: the layout without "toast": "agent-notification" (toast:
+//   whether it had one) and without every watch block among its nodes (watch: how many).
+//   { none: true, foreign }: it has neither, or is not a JSON object. foreign: how many nodes
+//   have the watch block's id but are not the watch block; they stay, as does any other toast.
+//   Keys keep their order, so taking out what setUpLayout put in gives back the text it read.
+export function tearDownLayout(text) {
+  let layout;
+  try { layout = JSON.parse(text); } catch { return { none: true, foreign: 0 }; }
+  if (!isObject(layout)) return { none: true, foreign: 0 };
+  let watch = 0, foreign = 0;
+  const strip = (node) => {
+    if (!isObject(node)) return node;
+    let next = node;
+    for (const key of ["children", "floating"]) {
+      if (!Array.isArray(node[key])) continue;
+      const kept = [];
+      for (const child of node[key]) {
+        if (isObject(child) && child.id === WATCH_ID) {
+          if (isWatchNode(child)) { watch++; continue; }
+          foreign++;
+        }
+        kept.push(strip(child));
+      }
+      next = { ...next, [key]: kept };
+    }
+    return next;
+  };
+  const next = strip(layout);
+  const toast = next.toast === TOAST_MOD;
+  if (toast) delete next.toast;
+  if (!toast && watch === 0) return { none: true, foreign };
+  return { text: JSON.stringify(next, null, 2) + "\n", toast, watch, foreign };
 }
 
 // layoutInUse(run, herdrApp) → { name } of the layout the open window shows, { none: true } when
@@ -433,19 +471,29 @@ function planLayout({ fs, run, herdrApp, home }) {
 // How many times setUpLayoutFile reads the layout again when it changed before the write.
 const LAYOUT_TRIES = 3;
 
-// setUpLayoutFile(fs, file, pid) → { written: true }, { already: true }, or { note } saying why
-//   it was left as it is. Herdr and the person write layout files too, so the file is read, set
-//   up and written only if it still holds what was read (writeLayout); when it changed, the new
-//   text is decided on again. Throws as fs does.
-function setUpLayoutFile(fs, file, pid) {
+// changeLayoutFile(fs, file, pid, plan) → plan's answer for the text written, with written: true;
+//   plan's answer when it has no `text` to write; or { changing: true }. Herdr and the person
+//   write layout files too, so the file is read, planned and written only if it still holds what
+//   was read (writeLayout); when it changed, the new text is planned again. Throws as fs does.
+function changeLayoutFile(fs, file, pid, plan) {
   for (let n = 0; n < LAYOUT_TRIES; n++) {
     const read = fs.readFileSync(file, "utf8");
-    const plan = setUpLayout(read);
-    if (plan.refused) return { note: `Note: ${file} ${plan.refused}, so it was left as it is. To get agent alerts as notifications, ${manualSetUp()}.` };
-    if (plan.already) return { already: true };
-    if (writeLayout(fs, file, plan.text, read, pid)) return { written: true };
+    const planned = plan(read);
+    if (planned.text === undefined) return planned;
+    if (writeLayout(fs, file, planned.text, read, pid)) return { ...planned, written: true };
   }
-  return { note: `Note: ${file} changed each time it was about to be written, so it was left as it is. Run this again.` };
+  return { changing: true };
+}
+
+const changingNote = (file) => `${file} changed each time it was about to be written, so it was left as it is.`;
+
+// setUpLayoutFile(fs, file, pid) → { written: true }, { already: true }, or { note } saying why
+//   it was left as it is. Throws as fs does.
+function setUpLayoutFile(fs, file, pid) {
+  const done = changeLayoutFile(fs, file, pid, setUpLayout);
+  if (done.changing) return { note: `Note: ${changingNote(file)} Run this again.` };
+  if (done.refused) return { note: `Note: ${file} ${done.refused}, so it was left as it is. To get agent alerts as notifications, ${manualSetUp()}.` };
+  return done.already ? { already: true } : { written: true };
 }
 
 // writeLayout(fs, file, text, read, pid) → whether it wrote. `text` goes beside the layout's
@@ -580,14 +628,16 @@ function writeRecord(fs, file, text, pid) {
 //   `herdr-app check` runs after them, as it writes gpui-kit.d.ts and jsconfig.json into the
 //   repository's mod whether it passes or not.
 export async function install({ args = [], fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier = NOTIFIER, log = console.log, warn = console.error }) {
-  if (args.length > 0) {
-    warn(`install.mjs takes no arguments, not ${args.map((a) => JSON.stringify(a)).join(" ")}. Nothing was changed.`);
+  const uninstalling = args.length === 1 && args[0] === "--uninstall";
+  if (args.length > 0 && !uninstalling) {
+    warn(`install.mjs takes no arguments but --uninstall, not ${args.map((a) => JSON.stringify(a)).join(" ")}. Nothing was changed.`);
     return 2;
   }
   if (platform !== "darwin") {
     warn("Agent Notification is macOS only.");
     return 1;
   }
+  if (uninstalling) return uninstall({ fs, run, here, home, apps, pid, log, warn });
   let herdrApp;
   try { herdrApp = onPath(fs, pathVar, "herdr-app"); }
   catch (error) {
@@ -738,6 +788,114 @@ export async function install({ args = [], fs, run, find, download, platform, he
   log("");
   log(`Note: to stack Herdr's notifications as one group, set System Settings › Notifications › ${APP.name} › "Group notifications" to "By App". This installer leaves that setting as it is.`);
   log("Installed.");
+  return 0;
+}
+
+// personalLayouts(fs, home) → the personal layout files in <home>/layouts, links followed to
+//   files: every *.json there but the ones Herdr ships and hidden ones (a write in progress).
+function personalLayouts(fs, home) {
+  const folder = `${home}/layouts`;
+  let names;
+  try { names = fs.readdirSync(folder); }
+  catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw error;
+  }
+  return names
+    .filter((name) => name.endsWith(".json") && !name.startsWith(".") && !SHIPPED.includes(name.slice(0, -".json".length)))
+    .sort()
+    .map((name) => `${folder}/${name}`)
+    .filter((file) => isFileAt(fs, file));
+}
+
+// uninstall({ fs, run, here, home, apps, pid, log, warn }) → exit code, as install's.
+//   Removes, in this order, what an install put there: the toast and the watch block from every
+//   personal layout, so Herdr stops opening the mod before its folder goes; the mod's folder; the
+//   install record and the failure records, with the mod's data folder when nothing else is in
+//   it; the notification app, at the place the record names or else the usual one. Each says
+//   whether it was removed or not found. Every personal layout is looked in, not only the one the
+//   record names, as a layout set up by an earlier install is not in the record. What is not the
+//   mod's is left: another toast, a node that only has the watch block's id, an app of another
+//   bundle ID, a link at the mod's place (a developer's link to a checkout). The first step that
+//   fails stops the run; running again finishes, as what was removed is then not found.
+function uninstall({ fs, run, here, home, apps, pid, log, warn }) {
+  const record = `${home}/${RECORD}`, data = dirname(record), failed = `${home}/${FAILED}`, mod = `${home}/mods/${MOD}`;
+  let recorded;
+  try { recorded = kind(fs, record) === null ? null : readRecord(fs.readFileSync(record, "utf8")).record; }
+  catch (error) {
+    warn(`Cannot read ${record}: ${error.message}. Nothing was removed.`);
+    return 1;
+  }
+  const app = recorded?.notifierApp?.startsWith("/") ? recorded.notifierApp : `${apps.user}/${APP.name}.app`;
+  const stopped = (what, error) => {
+    warn(`Cannot remove ${what}: ${error.message}. What is listed above was removed; run this again to finish.`);
+    return 1;
+  };
+
+  let layouts;
+  try { layouts = personalLayouts(fs, home); }
+  catch (error) {
+    warn(`Cannot look in ${home}/layouts: ${error.message}. Nothing was removed.`);
+    return 1;
+  }
+  let changed = 0;
+  for (const file of layouts) {
+    let done;
+    try { done = changeLayoutFile(fs, file, pid, tearDownLayout); }
+    catch (error) { return stopped(`the toast and the watch block from ${file}`, error); }
+    if (done.changing) {
+      warn(`${changingNote(file)} What is listed above was removed; run this again to finish.`);
+      return 1;
+    }
+    if (done.foreign > 0) log(`Note: ${file} has a node "${WATCH_ID}" that is not the watch block, so that node was left as it is.`);
+    if (done.written) {
+      changed++;
+      const what = [done.toast && `"toast": "${TOAST_MOD}"`, done.watch > 0 && `the watch block "${WATCH_ID}"`].filter(Boolean).join(" and ");
+      log(`${file}: ${what} removed.`);
+    }
+  }
+  if (changed === 0) log(`No layout in ${home}/layouts has "toast": "${TOAST_MOD}" or the watch block "${WATCH_ID}".`);
+
+  try {
+    const there = kind(fs, mod), source = `${here}/mods/${MOD}`;
+    if (there === null) log(`${mod}: not found.`);
+    else if (there === "link") log(`Note: ${mod} is a link to ${fs.readlinkSync(mod)}, so it was left as it is: remove the link yourself.`);
+    else if (there !== "dir") log(`Note: ${mod} is a file, not the mod's folder, so it was left as it is.`);
+    else if (isWithin(fs, realPath(fs, mod), realPath(fs, source)) || isWithin(fs, realPath(fs, source), realPath(fs, mod))) {
+      log(`Note: ${mod} and this repository's mod (${source}) are the same folder or one holds the other, so it was left as it is.`);
+    } else {
+      fs.rmSync(mod, { recursive: true });
+      log(`${mod}: removed.`);
+    }
+  } catch (error) { return stopped(mod, error); }
+
+  try {
+    if (kind(fs, record) === null) log(`${record}: not found.`);
+    else {
+      fs.rmSync(record, { recursive: true });
+      log(`${record}: removed.`);
+    }
+    if (kind(fs, failed) === "dir") fs.rmSync(failed, { recursive: true });
+    if (kind(fs, data) === "dir") {
+      const left = fs.readdirSync(data);
+      if (left.length === 0) fs.rmdirSync(data);
+      else log(`Note: ${data} holds ${left.join(", ")}, which this installer did not put there, so it was left.`);
+    }
+  } catch (error) { return stopped(record, error); }
+
+  try {
+    if (kind(fs, app) === null) log(`${app}: not found.`);
+    else {
+      const refused = appRefused(fs, run, app);
+      if (refused !== null) log(`Note: ${refused}, so it was left as it is.`);
+      else {
+        fs.rmSync(app, { recursive: true });
+        log(`${app}: removed.`);
+      }
+    }
+  } catch (error) { return stopped(app, error); }
+
+  log("Uninstalled.");
   return 0;
 }
 
