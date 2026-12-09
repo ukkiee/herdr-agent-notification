@@ -114,10 +114,12 @@ The mod checks the permission when it starts and every 60 seconds.
   leaves this setting to you.
 - **Click a notification** to bring Herdr to the front on that agent.
 - **Every Mac with the mod alerts.** When the mod is installed on several Macs and their Herdr
-  shows the same space, the same agent alert comes on each of those Macs. Each Mac keeps its own
-  notifications, so the Mac in front of you shows it once. When the agent works again, goes idle
-  or its terminal closes, its notification goes from every Mac. Uninstalling on one Mac doesn't
-  stop the others.
+  shows the same space, the same agent alert comes on each of those Macs that isn't showing that
+  agent. A Mac whose Herdr window is in front with the agent on screen gets none. Each Mac keeps
+  its own notifications, so the Mac in front of you shows it once. When the agent works again or
+  its terminal closes, its notification goes from every Mac. When it goes idle, the notification
+  goes from a Mac whose Herdr shows the agent as idle, and can stay on a Mac whose Herdr still
+  shows it as finished. Uninstalling on one Mac doesn't stop the others.
 - **Banners or alerts, and the lock screen**, are set in the same place in System Settings.
 - **A locked Mac can show the alert on its lock screen**, with the agent's name, the space and
   the tab. To keep it off a Mac, turn off showing on the lock screen there, on that Mac.
