@@ -1,0 +1,537 @@
+// Installs or updates Agent Notification. Run it again after `git pull`.
+//
+//   node install.mjs    the mod into $HERDR_APP_HOME, else ~/.config/herdr-app, and the
+//                       notification app "Herdr Notification" into ~/Applications
+//
+// Needs Node only, with macOS's own mdfind, plutil, ditto and codesign: bun and the
+// repository's node_modules are for development. The layout is not changed yet.
+
+import { dirname } from "node:path";
+import { createHash } from "node:crypto";
+
+export const MOD = "agent-notification";
+
+// setBadge came in Herdr 0.1.16, the layout's "toast" in 0.1.15.
+const NEEDED = "0.1.16";
+
+const HERDR_ID = "dev.herdr.app";
+
+// What a Herdr built from source says in its Info.plist, whatever source it was built from.
+// Only `herdr-app --version` knows that build's real version.
+const SOURCE_BUILD = "0.0.1";
+
+// The notification app is terminal-notifier's GitHub release, renamed and signed here. The
+// fingerprint pins the zip's bytes, so it also pins what the zip holds: a universal (x86_64 and
+// arm64) app named terminal-notifier.app.
+export const NOTIFIER = {
+  url: "https://github.com/julienXX/terminal-notifier/releases/download/3.1.0/terminal-notifier-3.1.0.zip",
+  sha256: "e969d4ae20287da1ba55495ae31dcedd8e9069deb8ce4eed24f6561a5fc3e4d5",
+  version: "3.1.0",
+  bundle: "terminal-notifier.app",
+  executable: "terminal-notifier",
+};
+
+// The name Notification Center and System Settings › Notifications show, and the bundle ID
+// macOS keeps the notification permission under.
+export const APP = { name: "Herdr Notification", id: "io.github.ukkiee.herdr-notification" };
+
+// The install record, under the app home. The mod reads the paths it runs from here.
+export const RECORD = `data/${MOD}/install.json`;
+
+// atLeast(version, needed) → whether `version` ("0.1.21", "0.2.0-beta") is `needed` or newer.
+//   Compares the first three numbers; a part that is not a number counts from its leading
+//   digits, a missing part as 0. Anything not starting with a number is too old.
+export function atLeast(version, needed) {
+  if (!/^[0-9]+(\.[0-9]+)*/.test(version)) return false;
+  const have = version.split("."), want = needed.split(".");
+  for (let i = 0; i < 3; i++) {
+    const h = parseInt(have[i], 10) || 0, w = parseInt(want[i], 10) || 0;
+    if (h !== w) return h > w;
+  }
+  return true;
+}
+
+// writeBeside(fs, dir, name, pid, data, options) → the path of a new hidden file in `dir`
+//   holding `data`, named after `name` and `pid`. It is created with "wx", so a file or link
+//   already at that name (another run's, or one planted there) is never written through: the
+//   next name is tried. When the write fails the file is removed, as wx means it is this run's.
+function writeBeside(fs, dir, name, pid, data, options = {}) {
+  for (let n = 0; ; n++) {
+    const temp = `${dir}/.${name}.${pid}${n ? `-${n}` : ""}.tmp`;
+    try {
+      fs.writeFileSync(temp, data, { ...options, flag: "wx" });
+      return temp;
+    } catch (error) {
+      if (error.code === "EEXIST" && n < 9) continue;
+      if (error.code !== "EEXIST") { try { fs.unlinkSync(temp); } catch {} }
+      throw error;
+    }
+  }
+}
+
+// Tests sit beside the modules they test but are not part of the installed mod.
+const isTest = (name) => name.endsWith(".test.mjs");
+
+// tree(fs, root) → { files, dirs }: the paths under `root`, relative to it, sorted, the
+// folders before what they hold. Only files and folders: the mod holds no links.
+function tree(fs, root) {
+  const files = [], dirs = [];
+  const walk = (rel) => {
+    for (const entry of fs.readdirSync(rel ? `${root}/${rel}` : root, { withFileTypes: true })) {
+      const next = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) { dirs.push(next); walk(next); }
+      else files.push(next);
+    }
+  };
+  walk("");
+  return { files: files.sort(), dirs: dirs.sort() };
+}
+
+// kind(fs, p) → "file", "dir", "link" or null when nothing is there. A link is never followed.
+function kind(fs, p) {
+  let stat;
+  // ENOTDIR: a file stands where a folder on the way to `p` would be.
+  try { stat = fs.lstatSync(p); } catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") return null; throw error; }
+  return stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "dir" : "file";
+}
+
+// copyMod(fs, from, to, pid) → { written, same, removed }
+//   Makes `to` hold what `from` holds, its tests left out, as rsync -a --delete would.
+//   Only a file whose bytes differ is written: Herdr reloads the mod each time a file in its
+//   folder is saved. Each is first written beside its target under a hidden name, which Herdr
+//   does not reload on, and the renames come after the last of them, so a write that fails
+//   (a full disk) leaves no half file and every file already there whole. What `from` does not
+//   hold (an older version's files, tests an older install copied) is removed after that.
+//   gpui-kit.d.ts and jsconfig.json, which `herdr-app check` writes into `from`, go over like
+//   any file: Herdr does not reload on them either.
+//   `to` must be a real folder, links resolved (install checks it). A link inside it is never
+//   followed: it is replaced by the file or folder that goes there, or removed. An entry of the
+//   other kind where a file or folder goes (an upgrade turned one into the other) is removed
+//   before the writes, so a write that fails then leaves it gone; running again finishes.
+//   On a case-insensitive volume a name whose case changed is the same entry: it is renamed.
+export function copyMod(fs, from, to, pid) {
+  if (kind(fs, to) !== "dir") throw new Error(`${to} is not a folder`);
+  const source = tree(fs, from);
+  const files = source.files.filter((rel) => !isTest(rel));
+  // Only the folders that hold a file to install are made; a folder of tests only is not.
+  const dirs = [...new Set(files.flatMap((rel) => rel.split("/").slice(0, -1).map((_, i, parts) => parts.slice(0, i + 1).join("/"))))].sort();
+  const pending = [], written = [];
+  let same = 0;
+  try {
+    for (const rel of files) {
+      if (kind(fs, `${to}/${rel}`) === "dir") fs.rmSync(`${to}/${rel}`, { recursive: true });
+    }
+    for (const rel of dirs) {
+      const there = kind(fs, `${to}/${rel}`);
+      if (there === "dir") continue;
+      if (there !== null) fs.unlinkSync(`${to}/${rel}`);
+      fs.mkdirSync(`${to}/${rel}`);
+    }
+    for (const rel of files) {
+      const data = fs.readFileSync(`${from}/${rel}`), target = `${to}/${rel}`;
+      if (kind(fs, target) === "file" && fs.readFileSync(target).equals(data)) { same++; continue; }
+      const cut = target.lastIndexOf("/");
+      pending.push({ temp: writeBeside(fs, target.slice(0, cut), target.slice(cut + 1), pid, data), target, rel });
+    }
+    for (const { temp, target, rel } of pending) { fs.renameSync(temp, target); written.push(rel); }
+  } catch (error) {
+    for (const { temp } of pending) { try { fs.unlinkSync(temp); } catch {} }
+    throw error;
+  }
+  const keepFiles = new Set(files), keepDirs = new Set(source.dirs), removed = [];
+  // The entry a kept name opens, when it is `entry` under another spelling (case, or Unicode
+  // composition on macOS): the same file system object, as its device and inode say.
+  const spelledAs = (rel, entry) => {
+    const dir = rel ? `${to}/${rel}` : to, it = fs.lstatSync(`${dir}/${entry}`);
+    const key = (n) => n.normalize("NFC").toLowerCase();
+    for (const name of [...keepFiles, ...keepDirs]) {
+      const cut = name.lastIndexOf("/"), base = name.slice(cut + 1);
+      if (name.slice(0, Math.max(cut, 0)) !== rel || base === entry || key(base) !== key(entry)) continue;
+      let kept;
+      try { kept = fs.lstatSync(`${dir}/${base}`); } catch { continue; }
+      if (kept.dev === it.dev && kept.ino === it.ino) return base;
+    }
+    return null;
+  };
+  const prune = (rel) => {
+    const dir = rel ? `${to}/${rel}` : to;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      let name = entry.name;
+      const next = () => (rel ? `${rel}/${name}` : name);
+      if (!keepFiles.has(next()) && !keepDirs.has(next())) {
+        const spelled = spelledAs(rel, name);
+        if (spelled) { fs.renameSync(`${dir}/${name}`, `${dir}/${spelled}`); name = spelled; }
+      }
+      if (entry.isDirectory() && keepDirs.has(next())) prune(next());
+      else if (!keepFiles.has(next())) {
+        fs.rmSync(`${to}/${next()}`, { recursive: true });
+        removed.push(next());
+      }
+    }
+  };
+  prune("");
+  return { written, same, removed };
+}
+
+// copyReport({ written, same, removed }) → the line the copy prints.
+export function copyReport({ written, same, removed }) {
+  const gone = removed.length ? `, ${removed.length} removed` : "";
+  return `${written.length} ${written.length === 1 ? "file" : "files"} updated, ${same} already the same${gone}.`;
+}
+
+// realPath(fs, p) → `p` with every link in it resolved, the parts not made yet (or under a file)
+//   kept as they are, so walking up from it passes the folders that really hold it.
+function realPath(fs, p) {
+  const real = fs.realpathSync.native ?? fs.realpathSync;
+  const rest = [];
+  for (let at = p; ; ) {
+    try {
+      return [real(at), ...rest].join("/");
+    } catch (error) {
+      const cut = at.lastIndexOf("/");
+      if ((error.code !== "ENOENT" && error.code !== "ENOTDIR") || cut <= 0) throw error;
+      rest.unshift(at.slice(cut + 1));
+      at = at.slice(0, cut);
+    }
+  }
+}
+
+// folderId(fs, p) → the device and inode of the folder at `p`, links followed, or null when
+//   there is none (nothing there, a file, or a path through a file). Other errors throw: a
+//   check that can't look must not read as "no folder". bigint, as a file id can pass 2^53.
+function folderId(fs, p) {
+  try {
+    const s = fs.statSync(p, { bigint: true });
+    return s.isDirectory() ? `${s.dev}:${s.ino}` : null;
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
+// isWithin(fs, a, b) → whether folder `a` is folder `b` or sits inside it: `a` or a folder
+//   above it, walked up as written, has b's id.
+function isWithin(fs, a, b) {
+  const id = folderId(fs, b);
+  if (id === null) return false;
+  for (let at = a; ; at = dirname(at)) {
+    if (folderId(fs, at) === id) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
+// installPlace(fs, mod, source) → { target } or { refused }: where the mod in `source` goes
+//   for `mod` (<home>/mods/agent-notification), checked before anything is written. The copy removes
+//   what the mod does not hold, so it must land in a folder of its own: `mod` itself may not
+//   be a link (a developer often links it to the repository's mod), and the folder it ends up
+//   at, links above it resolved, may not be the repository's mod, hold it or sit inside it.
+//   Both are compared as folders (device and inode), so no other path to the same place
+//   hides an overlap: a case-only difference (<home>/mods/Agent-Notification on a volume that
+//   ignores case) or the data volume's second name (/System/Volumes/Data/… on macOS).
+//   Throws as fs does.
+//   Links above `mod` (an app home or mods folder kept elsewhere) are followed.
+export function installPlace(fs, mod, source) {
+  const cut = mod.lastIndexOf("/");
+  const target = `${realPath(fs, mod.slice(0, cut))}/${mod.slice(cut + 1)}`;
+  if (kind(fs, target) === "link") {
+    const id = folderId(fs, target);
+    if (id !== null && id === folderId(fs, source)) {
+      return { refused: `${mod} is a link to this repository's mod (${source}), so Herdr already runs the mod from there: nothing was copied. To install a copy instead, remove the link ${mod} and run this again.` };
+    }
+    return { refused: `${mod} is a link to ${fs.readlinkSync(target)}: nothing was copied, as installing removes what the mod does not hold. Remove the link ${mod} and run this again.` };
+  }
+  const at = realPath(fs, target), from = realPath(fs, source);
+  if (isWithin(fs, at, from) || isWithin(fs, from, at)) {
+    return { refused: `${mod} and this repository's mod (${source}) are the same folder or one holds the other: nothing was copied. Keep them apart: use an app home outside this checkout, and keep the checkout out of ${mod}.` };
+  }
+  return { target };
+}
+
+
+// runner(spawnSync) → run(command, args, output) → { code, stdout, stderr, missing }
+//   output "shown" passes the command's output through; "captured" returns it. missing: the
+//   command is not there (code 127, as a shell has it).
+export const runner = (spawnSync) => (command, args, output) => {
+  if (output !== "shown" && output !== "captured") throw new Error(`output must be "shown" or "captured", not ${JSON.stringify(output)}`);
+  const stdio = output === "shown" ? "inherit" : ["ignore", "pipe", "pipe"];
+  const r = spawnSync(command, args, { stdio, encoding: "utf8" });
+  if (r.error) return { code: 127, stdout: "", stderr: r.error.message, missing: r.error.code === "ENOENT" };
+  return { code: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "", missing: false };
+};
+
+// spotlight(run) → (bundleId) → the paths Spotlight knows for apps with that bundle ID, [] when
+//   it knows none or cannot answer (indexing off). findHerdr looks in the usual folders then.
+export const spotlight = (run) => (bundleId) => {
+  const r = run("mdfind", [`kMDItemCFBundleIdentifier == '${bundleId}'`], "captured");
+  return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
+};
+
+// must(r, what): throws when a command run for the install failed.
+function must(r, what) {
+  if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code})${r.stderr.trim() ? `: ${r.stderr.trim()}` : ""}`);
+  return r;
+}
+
+// plistValue(run, plist, key) → the key's value as text, or null when the file or key is not
+//   there. plutil itself missing throws: that is not "no such key".
+function plistValue(run, plist, key) {
+  const r = run("plutil", ["-extract", key, "raw", "-o", "-", plist], "captured");
+  if (r.missing) throw new Error("plutil not found");
+  return r.code === 0 ? r.stdout.trim() : null;
+}
+
+// findHerdr({ fs, run, find, places }) → the path of the Herdr app, or null.
+//   `find` (Spotlight) answers first, its apps sitting directly in `places` (/Applications,
+//   ~/Applications) ahead of the rest, in that order. When none of its answers is Herdr, the
+//   .app folders directly in `places` are read, in order: a source build in ~/Applications
+//   is found with Spotlight off too. Each must say dev.herdr.app in its Info.plist, as the
+//   index can be stale; the trash is passed over.
+export function findHerdr({ fs, run, find, places }) {
+  const isHerdr = (app) => !app.includes("/.Trash/") && plistValue(run, `${app}/Contents/Info.plist`, "CFBundleIdentifier") === HERDR_ID;
+  const rank = (app) => { const at = places.indexOf(dirname(app)); return at < 0 ? places.length : at; };
+  const found = find(HERDR_ID).map((app, at) => ({ app, at })).sort((a, b) => rank(a.app) - rank(b.app) || a.at - b.at);
+  for (const { app } of found) if (isHerdr(app)) return app;
+  for (const place of places) {
+    let names;
+    try { names = fs.readdirSync(place); } catch (error) { if (error.code === "ENOENT" || error.code === "ENOTDIR") continue; throw error; }
+    for (const name of names.filter((n) => n.endsWith(".app")).sort()) if (isHerdr(`${place}/${name}`)) return `${place}/${name}`;
+  }
+  return null;
+}
+
+// onPath(fs, pathVar, name) → the first executable file `name` in an absolute folder of the
+//   PATH value `pathVar`, as written there, or null. A link is kept as a link: Herdr repairs
+//   its ~/.local/bin/herdr-app link each time it starts, so the link outlives a moved app.
+export function onPath(fs, pathVar, name) {
+  for (const folder of (pathVar ?? "").split(":")) {
+    if (!folder.startsWith("/")) continue;
+    const candidate = `${folder.replace(/\/+$/, "")}/${name}`;
+    try {
+      if (!fs.statSync(candidate).isFile()) continue;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      // Not there or not executable: a shell goes on to the next folder too.
+    }
+  }
+  return null;
+}
+
+// installRecord({ app, herdrApp }) → the text of the install record.
+//   notifier: the notification app's executable, which the mod runs. notifierApp: the app,
+//   which --uninstall removes. notifierVersion: the terminal-notifier release it was built from.
+//   herdrApp: herdr-app as found on PATH, which a notification's click runs. layout: the layout
+//   the mod was set up in, null while the installer leaves the layout alone.
+export function installRecord({ app, herdrApp }) {
+  return JSON.stringify({
+    notifier: `${app}/Contents/MacOS/${NOTIFIER.executable}`,
+    notifierApp: app,
+    notifierVersion: NOTIFIER.version,
+    herdrApp,
+    layout: null,
+  }, null, 2) + "\n";
+}
+
+// buildNotifier({ fs, run, zip, herdr, stage }) → the path of the built app inside `stage`.
+//   Unpacks the release, gives it our name, bundle ID and Herdr's icon, and signs it ad hoc:
+//   editing Info.plist breaks the release's own signature. The executable is the release's,
+//   changed only by the new signature.
+function buildNotifier({ fs, run, zip, herdr, stage }) {
+  fs.writeFileSync(`${stage}/notifier.zip`, zip);
+  must(run("ditto", ["-x", "-k", `${stage}/notifier.zip`, `${stage}/unpacked`], "captured"), "ditto -x");
+  const app = `${stage}/${APP.name}.app`;
+  fs.renameSync(`${stage}/unpacked/${NOTIFIER.bundle}`, app);
+  const plist = `${app}/Contents/Info.plist`;
+  for (const [key, value] of [["CFBundleName", APP.name], ["CFBundleDisplayName", APP.name], ["CFBundleIdentifier", APP.id], ["CFBundleIconFile", "Herdr"]]) {
+    must(run("plutil", ["-replace", key, "-string", value, plist], "captured"), `plutil -replace ${key}`);
+  }
+  fs.copyFileSync(`${herdr}/Contents/Resources/Herdr.icns`, `${app}/Contents/Resources/Herdr.icns`);
+  must(run("codesign", ["--force", "--deep", "-s", "-", app], "captured"), "codesign");
+  return app;
+}
+
+// sameTree(fs, a, b) → whether folders `a` and `b` hold the same names, the same bytes and
+//   the same execute bits. A link on either side reads as a difference.
+function sameTree(fs, a, b) {
+  const list = (root, rel = "") => fs.readdirSync(rel ? `${root}/${rel}` : root).sort().flatMap((name) => {
+    const next = rel ? `${rel}/${name}` : name, stat = fs.lstatSync(`${root}/${next}`);
+    if (stat.isSymbolicLink()) return [{ next, link: true }];
+    return stat.isDirectory() ? [{ next, dir: true }, ...list(root, next)] : [{ next, mode: stat.mode & 0o111 }];
+  });
+  const left = list(a), right = list(b);
+  if (left.length !== right.length) return false;
+  return left.every((l, i) => {
+    const r = right[i];
+    if (l.link || r.link || l.next !== r.next || Boolean(l.dir) !== Boolean(r.dir)) return false;
+    return l.dir || (l.mode === r.mode && fs.readFileSync(`${a}/${l.next}`).equals(fs.readFileSync(`${b}/${r.next}`)));
+  });
+}
+
+// placeApp({ fs, run }, built, target, pid): puts the app at `built` at `target`.
+//   It goes beside `target` under a hidden name first (renamed when on the same volume, else
+//   copied with ditto). What was at `target` (an older install) is moved aside, the new app
+//   renamed in, and the old one removed last: a step that fails leaves the old app in place.
+function placeApp({ fs, run }, built, target, pid) {
+  const folder = dirname(target), name = target.slice(folder.length + 1);
+  const fresh = `${folder}/.${name}.${pid}.new`, old = `${folder}/.${name}.${pid}.old`;
+  fs.mkdirSync(folder, { recursive: true });
+  try { fs.renameSync(built, fresh); }
+  catch (error) {
+    if (error.code !== "EXDEV") throw error;
+    must(run("ditto", [built, fresh], "captured"), "ditto");
+  }
+  const there = kind(fs, target) !== null;
+  try {
+    if (there) fs.renameSync(target, old);
+    try { fs.renameSync(fresh, target); }
+    catch (error) {
+      if (there) fs.renameSync(old, target);
+      throw error;
+    }
+  } catch (error) {
+    fs.rmSync(fresh, { recursive: true, force: true });
+    throw error;
+  }
+  if (there) fs.rmSync(old, { recursive: true, force: true });
+}
+
+// writeRecord(fs, file, text, pid) → whether it wrote: `text` goes to `file` beside it first
+//   and is renamed over it, so the mod never reads half a record. The same text is not written.
+function writeRecord(fs, file, text, pid) {
+  if (kind(fs, file) === "file" && fs.readFileSync(file, "utf8") === text) return false;
+  const folder = dirname(file);
+  fs.mkdirSync(folder, { recursive: true });
+  const temp = writeBeside(fs, folder, file.slice(folder.length + 1), pid, text);
+  try { fs.renameSync(temp, file); }
+  catch (error) {
+    try { fs.unlinkSync(temp); } catch {}
+    throw error;
+  }
+  return true;
+}
+
+// install({ fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier, log, warn }) → exit code
+//   here: this repository's folder. home: the Herdr app's home. apps: { system, user }, the
+//   /Applications and ~/Applications folders. run: `runner` or a stand-in. find: `spotlight`
+//   or a stand-in. download(url) → the bytes. pathVar: the PATH herdr-app is looked up in.
+//   tmp: where the app is built. pid names files written beside their targets. notifier: the
+//   release to build from (NOTIFIER). log and warn print a line to stdout and stderr.
+//   Herdr, herdr-app, the mod's place and the zip's fingerprint are all checked before
+//   anything is written: if one fails, nothing has changed.
+export async function install({ fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier = NOTIFIER, log = console.log, warn = console.error }) {
+  if (platform !== "darwin") {
+    warn("Agent Notification is macOS only.");
+    return 1;
+  }
+  const herdrApp = onPath(fs, pathVar, "herdr-app");
+  if (herdrApp === null) {
+    warn("herdr-app not found on PATH. Herdr makes ~/.local/bin/herdr-app each time it starts: start Herdr once, put ~/.local/bin on PATH, then run this again. Nothing was changed.");
+    return 1;
+  }
+  const herdr = findHerdr({ fs, run, find, places: [apps.system, apps.user] });
+  if (herdr === null) {
+    warn(`No Herdr app (bundle ID ${HERDR_ID}) found by Spotlight or in ${apps.system} or ${apps.user}: install Herdr (https://herdr.dev), then run this again. Nothing was changed.`);
+    return 1;
+  }
+  const version = plistValue(run, `${herdr}/Contents/Info.plist`, "CFBundleShortVersionString") ?? "";
+  if (version === SOURCE_BUILD) {
+    const says = run(herdrApp, ["--version"], "captured").stdout.trim();
+    warn(`Warning: ${herdr} is a source build (version ${SOURCE_BUILD}), whose version can't be checked here. The mod needs Herdr ${NEEDED} or newer; herdr-app says '${says || "nothing"}'. Going on.`);
+  } else if (!atLeast(version, NEEDED)) {
+    warn(`Agent Notification needs Herdr ${NEEDED} or newer; ${herdr} is '${version || "no version"}'. Update Herdr (Settings > Updates), then run this again. Nothing was changed.`);
+    return 1;
+  }
+  const icon = `${herdr}/Contents/Resources/Herdr.icns`;
+  if (kind(fs, icon) !== "file") {
+    warn(`${icon} not found: the notification app takes Herdr's icon from there. Nothing was changed.`);
+    return 1;
+  }
+  const checked = run(herdrApp, ["check", `${here}/mods/${MOD}`], "shown").code;
+  if (checked !== 0) return checked;
+
+  const mod = `${home}/mods/${MOD}`, source = `${here}/mods/${MOD}`;
+  let place;
+  try { place = installPlace(fs, mod, source); }
+  catch (error) { place = { refused: `Cannot check ${mod}: ${error.message}. Nothing was changed.` }; }
+  if (place.refused) {
+    warn(place.refused);
+    return 1;
+  }
+
+  let zip;
+  try { zip = await download(notifier.url); }
+  catch (error) {
+    warn(`Cannot download ${notifier.url}: ${error.message}. Nothing was changed.`);
+    return 1;
+  }
+  const sha256 = createHash("sha256").update(zip).digest("hex");
+  if (sha256 !== notifier.sha256) {
+    warn(`${notifier.url} has SHA-256 ${sha256}, not the expected ${notifier.sha256}: the file is not the release this installer trusts. Nothing was changed.`);
+    return 1;
+  }
+
+  const app = `${apps.user}/${APP.name}.app`;
+  const stage = fs.mkdtempSync(`${tmp}/${MOD}-`);
+  try {
+    const built = buildNotifier({ fs, run, zip, herdr, stage });
+    if (kind(fs, app) === "dir" && sameTree(fs, built, app)) log(`${app}: already the same.`);
+    else {
+      placeApp({ fs, run }, built, app, pid);
+      log(`${app}: built from terminal-notifier ${notifier.version} with ${herdr}'s icon.`);
+    }
+  } catch (error) {
+    warn(`Cannot build ${app}: ${error.message}. The mod and the install record were not changed.`);
+    return 1;
+  } finally {
+    fs.rmSync(stage, { recursive: true, force: true });
+  }
+
+  try {
+    fs.mkdirSync(place.target, { recursive: true });
+    log(copyReport(copyMod(fs, source, place.target, pid)));
+  } catch (error) {
+    warn(`Cannot copy to ${mod}: ${error.message}. Files already there are whole; the install record was not changed.`);
+    return 1;
+  }
+
+  // Last, as the mod reads its paths from the record: until it is written, the mod sends nothing.
+  const record = `${home}/${RECORD}`;
+  try {
+    log(`${record}: ${writeRecord(fs, record, installRecord({ app, herdrApp }), pid) ? "written" : "already the same"}.`);
+  } catch (error) {
+    warn(`Cannot write ${record}: ${error.message}.`);
+    return 1;
+  }
+
+  log("");
+  log(`Note: to stack Herdr's notifications as one group, set System Settings › Notifications › ${APP.name} › "Group notifications" to "By App". This installer leaves that setting as it is.`);
+  log("Installed.");
+  return 0;
+}
+
+// Run as a script, not imported by a test. Node loads the script at its real path, so a path
+// to it through a link (a checkout linked into ~/code) is resolved before the two are compared.
+const invoked = typeof process !== "undefined" && process.argv[1] && await (async () => {
+  const { realpathSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (invoked) {
+  const fs = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { homedir, tmpdir } = await import("node:os");
+  const { fileURLToPath } = await import("node:url");
+  const here = fileURLToPath(new URL(".", import.meta.url)).replace(/\/$/, "");
+  const run = runner(spawnSync);
+  process.exitCode = await install({
+    fs, run, find: spotlight(run), platform: process.platform, here, pid: process.pid,
+    home: process.env.HERDR_APP_HOME || `${homedir()}/.config/herdr-app`,
+    apps: { system: "/Applications", user: `${homedir()}/Applications` },
+    pathVar: process.env.PATH, tmp: tmpdir(),
+    download: async (url) => {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return Buffer.from(await response.arrayBuffer());
+    },
+  });
+}
