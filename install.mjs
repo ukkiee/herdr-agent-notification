@@ -6,12 +6,17 @@
 // It takes no arguments: any argument is refused before anything is looked at.
 //
 // Needs Node only, with macOS's own mdfind, plutil, ditto and codesign: bun and the
-// repository's node_modules are for development. The layout is not changed yet.
+// repository's node_modules are for development. The layout Herdr shows, when it is a personal
+// one, gets "toast": "agent-notification" and the mod's watch block.
 
 import { dirname } from "node:path";
 import { createHash } from "node:crypto";
+// The mod's own modules: the install record and the layout's toast and watch block are read by
+// the mod too, so both sides take them from one place.
+import { MOD, RECORD, installRecord, readRecord } from "./mods/agent-notification/core/domain/install-record.js";
+import { TOAST_MOD, WATCH_ID, watchBlock, isWatch } from "./mods/agent-notification/core/domain/layout.js";
 
-export const MOD = "agent-notification";
+export { MOD };
 
 // setBadge came in Herdr 0.1.16, the layout's "toast" in 0.1.15.
 const NEEDED = "0.1.16";
@@ -38,8 +43,8 @@ const notifierUrl = (version) => `https://github.com/julienXX/terminal-notifier/
 // macOS keeps the notification permission under.
 export const APP = { name: "Herdr Notification", id: "io.github.ukkiee.herdr-notification" };
 
-// The install record, under the app home. The mod reads the paths it runs from here.
-export const RECORD = `data/${MOD}/install.json`;
+// The layouts Herdr ships: read-only, so one has to be cloned before it can be set up.
+const SHIPPED = ["main", "terminals", "win98"];
 
 // atLeast(version, needed) → whether `version` ("0.1.21", "0.2.0-beta") is `needed` or newer.
 //   Compares up to three numbers, a missing one as 0. With the same numbers, a pre-release
@@ -338,19 +343,85 @@ export function onPath(fs, pathVar, name) {
   return null;
 }
 
-// installRecord({ app, herdrApp }) → the text of the install record.
-//   notifier: the notification app's executable, which the mod runs. notifierApp: the app,
-//   which --uninstall removes. notifierVersion: the terminal-notifier release it was built from.
-//   herdrApp: herdr-app as found on PATH, which a notification's click runs. layout: the layout
-//   the mod was set up in, null while the installer leaves the layout alone.
-export function installRecord({ app, herdrApp }) {
-  return JSON.stringify({
-    notifier: `${app}/Contents/MacOS/${NOTIFIER.executable}`,
-    notifierApp: app,
-    notifierVersion: NOTIFIER.version,
-    herdrApp,
-    layout: null,
-  }, null, 2) + "\n";
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Every node in a layout tree with the id `id`: children, floating blocks and stack headers
+// included, as Herdr requires ids to be unique across all of them.
+function nodesWithId(node, id, found = []) {
+  if (Array.isArray(node)) {
+    for (const child of node) nodesWithId(child, id, found);
+  } else if (isObject(node)) {
+    if (node.id === id) found.push(node);
+    for (const [key, value] of Object.entries(node)) if (key !== "options") nodesWithId(value, id, found);
+  }
+  return found;
+}
+
+// setUpLayout(text) → what setting up the layout file's `text` takes:
+//   { text }: the layout with "toast": "agent-notification" and the watch block added to the
+//   root's children, whichever was missing. { already: true }: both are there. { refused }:
+//   left as it is, and why: not a JSON object, another "toast" mod, a node with the watch
+//   block's id that is not the watch block, or a root that holds no children.
+export function setUpLayout(text) {
+  let layout;
+  try { layout = JSON.parse(text); } catch (error) { return { refused: `is not valid JSON (${error.message})` }; }
+  if (!isObject(layout)) return { refused: "is not a JSON object" };
+  if (layout.toast !== undefined && layout.toast !== TOAST_MOD) return { refused: `already has "toast": ${JSON.stringify(layout.toast)}` };
+  const watch = nodesWithId(layout, WATCH_ID);
+  // Herdr may write the block back with fields of its own (a saved size), so only what makes it
+  // the watch block is compared.
+  const ours = (node) => node.type === "block" && node.content?.mod === TOAST_MOD && isWatch(node.content?.props);
+  if (!watch.every(ours)) return { refused: `has a node "${WATCH_ID}" that is not the watch block` };
+  if (watch.length > 0 && layout.toast === TOAST_MOD) return { already: true };
+  if (watch.length === 0 && (!["row", "column"].includes(layout.type) || !Array.isArray(layout.children))) {
+    return { refused: `has a root of type ${JSON.stringify(layout.type)}, where the watch block cannot go` };
+  }
+  const next = { ...layout, toast: TOAST_MOD };
+  if (watch.length === 0) next.children = [...layout.children, watchBlock()];
+  return { text: JSON.stringify(next, null, 2) + "\n" };
+}
+
+// layoutInUse(run, herdrApp) → the name of the layout the open window shows, or null when no
+// window answers. `herdr-app status` prints JSON with the name under "layout".
+function layoutInUse(run, herdrApp) {
+  const r = run(herdrApp, ["status"], "captured");
+  if (r.code !== 0) return null;
+  let status;
+  try { status = JSON.parse(r.stdout); } catch { return null; }
+  return isObject(status) && typeof status.layout === "string" && status.layout !== "" ? status.layout : null;
+}
+
+// planLayout({ fs, run, herdrApp, home }) → { name, file, text } to write (text null when it is
+//   already set up), or { note } saying why no layout is set up. Reads only.
+function planLayout({ fs, run, herdrApp, home }) {
+  const manual = `set its "toast" to "${TOAST_MOD}" and add ${JSON.stringify(watchBlock())} to its root's "children"`;
+  const name = layoutInUse(run, herdrApp);
+  if (name === null) return { note: "Note: no Herdr window answered `herdr-app status`, so no layout was set up. Open Herdr, then run this again." };
+  if (SHIPPED.includes(name)) {
+    return { note: `Note: the layout in use, '${name}', is one Herdr ships and is left as it is. Clone it, then run this again: herdr-app do layout.clone --name ${name}` };
+  }
+  const file = `${home}/layouts/${name}.json`;
+  if (name.includes("/") || name === "." || name === ".." || kind(fs, file) !== "file") {
+    return { note: `Note: the layout in use, '${name}', has no file ${file}, so no layout was set up. To get agent alerts as notifications, ${manual}.` };
+  }
+  const plan = setUpLayout(fs.readFileSync(file, "utf8"));
+  if (plan.refused) return { note: `Note: ${file} ${plan.refused}, so it was left as it is. To get agent alerts as notifications, ${manual}.` };
+  return { name, file, text: plan.already ? null : plan.text };
+}
+
+// writeLayout(fs, file, text, pid): `text` goes beside the layout's real file (a link is
+// followed), with its permissions, and is renamed over it: Herdr reloads a layout on each
+// change and never sees half of one.
+function writeLayout(fs, file, text, pid) {
+  const target = fs.realpathSync(file), folder = dirname(target);
+  const temp = writeBeside(fs, folder, target.slice(folder.length + 1), pid, text);
+  try {
+    fs.chmodSync(temp, fs.statSync(target).mode & 0o7777);
+    fs.renameSync(temp, target);
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch {}
+    throw error;
+  }
 }
 
 // buildNotifier({ fs, run, zip, icon, stage }) → the path of the built app inside `stage`.
@@ -567,13 +638,37 @@ export async function install({ args = [], fs, run, find, download, platform, he
     return 1;
   }
 
-  // Last, as the mod reads its paths from the record: until it is written, the mod sends nothing.
+  let layout;
+  try { layout = planLayout({ fs, run, herdrApp, home }); }
+  catch (error) { layout = { note: `Note: cannot read the layout in use: ${error.message}. No layout was set up.` }; }
+
+  // Before the layout, as the mod reads its paths from the record: until it is written, the mod
+  // sends nothing. Its layout is the one set up now, else the one an earlier run set up.
   const record = `${home}/${RECORD}`;
   try {
-    log(`${record}: ${writeRecord(fs, record, installRecord({ app, herdrApp }), pid) ? "written" : "already the same"}.`);
+    const earlier = kind(fs, record) === "file" ? readRecord(fs.readFileSync(record, "utf8")).record?.layout ?? null : null;
+    const text = installRecord({
+      notifier: `${app}/Contents/MacOS/${NOTIFIER.executable}`,
+      notifierApp: app,
+      notifierVersion: notifier.version,
+      herdrApp,
+      layout: layout.name ?? earlier,
+    });
+    log(`${record}: ${writeRecord(fs, record, text, pid) ? "written" : "already the same"}.`);
   } catch (error) {
     warn(`Cannot write ${record}: ${error.message}.`);
     return 1;
+  }
+
+  if (layout.note) log(layout.note);
+  else if (layout.text === null) log(`${layout.file}: already set up.`);
+  else {
+    try { writeLayout(fs, layout.file, layout.text, pid); }
+    catch (error) {
+      warn(`Cannot write ${layout.file}: ${error.message}. It was left as it is.`);
+      return 1;
+    }
+    log(`${layout.file}: "toast": "${TOAST_MOD}" and the watch block "${WATCH_ID}" set up.`);
   }
 
   log("");

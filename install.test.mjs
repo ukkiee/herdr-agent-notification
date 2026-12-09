@@ -1,7 +1,8 @@
 // node --test install.test.mjs (or bun test ./install.test.mjs): install.mjs against a stand-in
 // home in temporary folders: a stand-in Herdr.app (Info.plist and Herdr.icns), a stand-in
 // herdr-app on a PATH of its own (its check writes gpui-kit.d.ts and jsconfig.json into the mod it
-// checks, pass or fail, as the real one does) and a local zip shaped like terminal-notifier's release. plutil,
+// checks, pass or fail, as the real one does; its status prints <dir>/status.json, or fails as with
+// no window open) and a local zip shaped like terminal-notifier's release. plutil,
 // ditto and codesign are macOS's own. Downloading, Spotlight and the notification itself are not
 // covered here.
 import { test } from "node:test";
@@ -11,7 +12,8 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { install, runner, atLeast, NOTIFIER, APP, MOD } from "./install.mjs";
+import { install, runner, atLeast, setUpLayout, NOTIFIER, APP, MOD } from "./install.mjs";
+import { watchBlock } from "./mods/agent-notification/core/domain/layout.js";
 
 const macOnly = { skip: process.platform !== "darwin" && "needs macOS's plutil, ditto and codesign" };
 const run = runner(spawnSync);
@@ -98,6 +100,7 @@ const withSetup = async (fn) => {
       'case "$1" in',
       '  --version) echo "herdr-app 0.1.21" ;;',
       `  check) printf 'declare module "gpui-kit";\\n' > "$2/gpui-kit.d.ts"; printf '{}\\n' > "$2/jsconfig.json"; exit "\${HERDR_FAKE_CHECK:-0}" ;;`,
+      `  status) if [ -f '${dir}/status.json' ]; then cat '${dir}/status.json'; else echo 'error: no Herdr window is running' >&2; exit 1; fi ;;`,
       "esac",
       "",
     ].join("\n"), 0o755);
@@ -128,7 +131,7 @@ test("a first install finds Herdr in ~/Applications by bundle ID, builds Herdr N
     const r = await go(paths);
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.deepEqual(r.err, []);
-    assert.deepEqual(paths.calls(), [`check ${paths.source}`]);
+    assert.deepEqual(paths.calls(), [`check ${paths.source}`, "status"]);
 
     const info = `${paths.app}/Contents/Info.plist`;
     assert.equal(read(info, "CFBundleName"), "Herdr Notification");
@@ -151,7 +154,8 @@ test("a first install finds Herdr in ~/Applications by bundle ID, builds Herdr N
       herdrApp: `${paths.bin}/herdr-app`,
       layout: null,
     });
-    assert.deepEqual(snapshot(`${paths.home}/layouts`), layout, "the layout is not touched");
+    assert.deepEqual(snapshot(`${paths.home}/layouts`), layout, "with no window open the layout is not touched");
+    assert.ok(r.out.some((l) => l.startsWith("Note: no Herdr window answered `herdr-app status`")), r.out.join("\n"));
     assert.deepEqual(fs.readdirSync(paths.apps.user).sort(), ["Herdr Notification.app", "Herdr.app"], "nothing left beside the app");
     assert.deepEqual(fs.readdirSync(`${paths.dir}/tmp`), [], "the build folder is removed");
     assert.match(r.out.at(-2), /"Group notifications" to "By App"/);
@@ -192,7 +196,7 @@ test("a source build (version 0.0.1) is warned about, with what herdr-app says, 
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.equal(r.err.length, 1);
     assert.match(r.err[0], /^Warning: .*Herdr\.app is a source build \(version 0\.0\.1\).*herdr-app says 'herdr-app 0\.1\.21'/);
-    assert.deepEqual(paths.calls(), ["--version", `check ${paths.source}`]);
+    assert.deepEqual(paths.calls(), ["--version", `check ${paths.source}`, "status"]);
     assert.equal(fs.existsSync(paths.record), true);
   });
 });
@@ -402,5 +406,115 @@ test("a copy across volumes that fails part way leaves nothing beside the app's 
     assert.match(r.err.join("\n"), /ditto failed \(exit 1\): ditto: No space left on device/);
     assert.deepEqual(snapshot(paths.apps.user), before);
     assert.equal(fs.existsSync(paths.record), false);
+  });
+});
+
+// A personal layout as Herdr writes one (layout.clone of main, 2-space JSON): a root row with
+// options, a floating block and its children.
+const personal = () => ({
+  id: "root", type: "row", options: { compact: { kind: "switch", label: "Compact", default: false } }, background: "chrome",
+  children: [
+    { id: "sidebar", type: "block", size: { px: 240 }, content: { mod: "sheet-side", props: { part: "spaces" } } },
+    { id: "main", type: "block", content: { tab: "active" }, floating: [{ id: "board", content: { mod: "board" }, edge: "left" }] },
+  ],
+  cloned_from: { name: "main", version: "0.1.15" },
+});
+const json = (value) => JSON.stringify(value, null, 2) + "\n";
+const showing = (paths, name, layout) => {
+  if (layout !== undefined) put(`${paths.home}/layouts/${name}.json`, json(layout));
+  put(`${paths.dir}/status.json`, JSON.stringify({ zoom: 1, layout: name, overlays: [], errors: [] }, null, 2));
+};
+const layoutOf = (paths, name) => JSON.parse(fs.readFileSync(`${paths.home}/layouts/${name}.json`, "utf8"));
+const recordOf = (paths) => JSON.parse(fs.readFileSync(paths.record, "utf8"));
+
+test("the personal layout in use gets the toast and the watch block, nothing else, and the record names it", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    const r = await go(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    const expected = personal();
+    expected.toast = "agent-notification";
+    expected.children.push({ id: "agent-notification-watch", type: "block", size: { px: 0 }, content: { mod: "agent-notification", props: { role: "watch" } } });
+    assert.deepEqual(layoutOf(paths, "git-tools"), expected);
+    assert.equal(recordOf(paths).layout, "git-tools");
+    assert.ok(r.out.includes(`${paths.home}/layouts/git-tools.json: "toast": "agent-notification" and the watch block "agent-notification-watch" set up.`), r.out.join("\n"));
+    assert.deepEqual(fs.readdirSync(`${paths.home}/layouts`).sort(), ["git-tools.json", "mine.json"], "nothing left beside it");
+  });
+});
+
+test("installing twice leaves one toast and one watch block, and the second run writes no layout", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    assert.equal((await go(paths)).code, 0);
+    const once = fs.readFileSync(`${paths.home}/layouts/git-tools.json`, "utf8");
+    const stamp = fs.statSync(`${paths.home}/layouts/git-tools.json`).mtimeMs;
+    const r = await go(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(fs.readFileSync(`${paths.home}/layouts/git-tools.json`, "utf8"), once);
+    assert.equal(fs.statSync(`${paths.home}/layouts/git-tools.json`).mtimeMs, stamp);
+    assert.ok(r.out.includes(`${paths.home}/layouts/git-tools.json: already set up.`));
+    const layout = layoutOf(paths, "git-tools");
+    assert.equal(layout.children.filter((n) => n.id === "agent-notification-watch").length, 1);
+    assert.equal(Object.keys(layout).filter((k) => k === "toast").length, 1);
+  });
+});
+
+test("a shipped layout in use is left as it is, with the command to clone it", macOnly, async () => {
+  for (const name of ["main", "terminals", "win98"]) {
+    await withSetup(async (paths) => {
+      herdrAt(`${paths.apps.user}/Herdr.app`);
+      showing(paths, name, personal());
+      const before = snapshot(`${paths.home}/layouts`);
+      const r = await go(paths);
+      assert.equal(r.code, 0, r.err.join("\n"));
+      assert.deepEqual(snapshot(`${paths.home}/layouts`), before, name);
+      assert.ok(r.out.includes(`Note: the layout in use, '${name}', is one Herdr ships and is left as it is. Clone it, then run this again: herdr-app do layout.clone --name ${name}`), r.out.join("\n"));
+      assert.equal(recordOf(paths).layout, null);
+    });
+  }
+});
+
+test("a layout with another toast mod, or another node with the watch block's id, is left as it is and told how to set it up", macOnly, async () => {
+  const cases = {
+    "another toast": [{ ...personal(), toast: "my-toast" }, /already has "toast": "my-toast", so it was left as it is\. .*set its "toast" to "agent-notification" and add \{"id":"agent-notification-watch"/],
+    "the id taken": [{ ...personal(), children: [...personal().children, { id: "agent-notification-watch", type: "block", content: { mod: "other" } }] }, /has a node "agent-notification-watch" that is not the watch block/],
+    "a block root": [{ id: "root", type: "block", content: { tab: "active" } }, /has a root of type "block", where the watch block cannot go/],
+    "not JSON": ["{", /is not valid JSON/],
+  };
+  for (const [what, [layout, note]] of Object.entries(cases)) {
+    await withSetup(async (paths) => {
+      herdrAt(`${paths.apps.user}/Herdr.app`);
+      if (typeof layout === "string") { put(`${paths.home}/layouts/mine2.json`, layout); showing(paths, "mine2"); }
+      else showing(paths, "mine2", layout);
+      const before = snapshot(`${paths.home}/layouts`);
+      const r = await go(paths);
+      assert.equal(r.code, 0, `${what}: ${r.err.join("\n")}`);
+      assert.deepEqual(snapshot(`${paths.home}/layouts`), before, what);
+      assert.match(r.out.join("\n"), note, what);
+    });
+  }
+});
+
+test("a layout set up by hand halfway gets only what it lacks", () => {
+  const withBlock = { ...personal(), children: [...personal().children, { ...watchBlock(), size: { px: 0 }, min: 0 }] };
+  const plan = JSON.parse(setUpLayout(json(withBlock)).text);
+  assert.equal(plan.toast, "agent-notification");
+  assert.deepEqual(plan.children, withBlock.children, "the block Herdr wrote back is kept, not added again");
+  const withToast = { ...personal(), toast: "agent-notification" };
+  assert.deepEqual(JSON.parse(setUpLayout(json(withToast)).text).children.at(-1), watchBlock());
+  assert.deepEqual(setUpLayout(json({ ...withBlock, toast: "agent-notification" })), { already: true });
+});
+
+test("a run that sets up no layout keeps the layout an earlier run recorded", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    showing(paths, "git-tools", personal());
+    assert.equal((await go(paths)).code, 0);
+    fs.rmSync(`${paths.dir}/status.json`);
+    const r = await go(paths);
+    assert.equal(r.code, 0, r.err.join("\n"));
+    assert.equal(recordOf(paths).layout, "git-tools");
   });
 });
