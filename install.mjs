@@ -3,6 +3,8 @@
 //   node install.mjs    the mod into $HERDR_APP_HOME, else ~/.config/herdr-app, and the
 //                       notification app "Herdr Notification" into ~/Applications
 //
+// It takes no arguments: any argument is refused before anything is looked at.
+//
 // Needs Node only, with macOS's own mdfind, plutil, ditto and codesign: bun and the
 // repository's node_modules are for development. The layout is not changed yet.
 
@@ -22,14 +24,15 @@ const SOURCE_BUILD = "0.0.1";
 
 // The notification app is terminal-notifier's GitHub release, renamed and signed here. The
 // fingerprint pins the zip's bytes, so it also pins what the zip holds: a universal (x86_64 and
-// arm64) app named terminal-notifier.app.
+// arm64) app named terminal-notifier.app. The zip is downloaded from notifierUrl(version).
 export const NOTIFIER = {
-  url: "https://github.com/julienXX/terminal-notifier/releases/download/3.1.0/terminal-notifier-3.1.0.zip",
-  sha256: "e969d4ae20287da1ba55495ae31dcedd8e9069deb8ce4eed24f6561a5fc3e4d5",
   version: "3.1.0",
+  sha256: "e969d4ae20287da1ba55495ae31dcedd8e9069deb8ce4eed24f6561a5fc3e4d5",
   bundle: "terminal-notifier.app",
   executable: "terminal-notifier",
 };
+
+const notifierUrl = (version) => `https://github.com/julienXX/terminal-notifier/releases/download/${version}/terminal-notifier-${version}.zip`;
 
 // The name Notification Center and System Settings › Notifications show, and the bundle ID
 // macOS keeps the notification permission under.
@@ -39,16 +42,21 @@ export const APP = { name: "Herdr Notification", id: "io.github.ukkiee.herdr-not
 export const RECORD = `data/${MOD}/install.json`;
 
 // atLeast(version, needed) → whether `version` ("0.1.21", "0.2.0-beta") is `needed` or newer.
-//   Compares the first three numbers; a part that is not a number counts from its leading
-//   digits, a missing part as 0. Anything not starting with a number is too old.
+//   Compares up to three numbers, a missing one as 0. With the same numbers, a pre-release
+//   ("0.1.16-beta") comes before the release ("0.1.16"), as in semver. Anything not starting
+//   with a number is too old.
 export function atLeast(version, needed) {
-  if (!/^[0-9]+(\.[0-9]+)*/.test(version)) return false;
-  const have = version.split("."), want = needed.split(".");
+  const parse = (v) => {
+    const m = /^([0-9]+)(?:\.([0-9]+))?(?:\.([0-9]+))?(-)?/.exec(v);
+    return m && { parts: [m[1], m[2], m[3]].map((p) => Number(p ?? 0)), pre: m[4] !== undefined };
+  };
+  const have = parse(version), want = parse(needed);
+  if (have === null) return false;
+  if (want === null) throw new Error(`not a version: ${JSON.stringify(needed)}`);
   for (let i = 0; i < 3; i++) {
-    const h = parseInt(have[i], 10) || 0, w = parseInt(want[i], 10) || 0;
-    if (h !== w) return h > w;
+    if (have.parts[i] !== want.parts[i]) return have.parts[i] > want.parts[i];
   }
-  return true;
+  return !have.pre || want.pre;
 }
 
 // writeBeside(fs, dir, name, pid, data, options) → the path of a new hidden file in `dir`
@@ -266,15 +274,20 @@ export const spotlight = (run) => (bundleId) => {
   return r.code === 0 ? r.stdout.split("\n").filter(Boolean) : [];
 };
 
-// must(r, what): throws when a command run for the install failed.
 function must(r, what) {
   if (r.code !== 0) throw new Error(`${what} failed (exit ${r.code})${r.stderr.trim() ? `: ${r.stderr.trim()}` : ""}`);
   return r;
 }
 
-// plistValue(run, plist, key) → the key's value as text, or null when the file or key is not
-//   there. plutil itself missing throws: that is not "no such key".
-function plistValue(run, plist, key) {
+// plistValue(fs, run, plist, key) → the key's value as text, or null when the file or key is
+//   not there. A file that is there but can't be read, and plutil itself missing, throw: neither
+//   is "no such key".
+function plistValue(fs, run, plist, key) {
+  try { fs.accessSync(plist, fs.constants.R_OK); }
+  catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    throw error;
+  }
   const r = run("plutil", ["-extract", key, "raw", "-o", "-", plist], "captured");
   if (r.missing) throw new Error("plutil not found");
   return r.code === 0 ? r.stdout.trim() : null;
@@ -287,7 +300,7 @@ function plistValue(run, plist, key) {
 //   is found with Spotlight off too. Each must say dev.herdr.app in its Info.plist, as the
 //   index can be stale; the trash is passed over.
 export function findHerdr({ fs, run, find, places }) {
-  const isHerdr = (app) => !app.includes("/.Trash/") && plistValue(run, `${app}/Contents/Info.plist`, "CFBundleIdentifier") === HERDR_ID;
+  const isHerdr = (app) => !app.includes("/.Trash/") && plistValue(fs, run, `${app}/Contents/Info.plist`, "CFBundleIdentifier") === HERDR_ID;
   const rank = (app) => { const at = places.indexOf(dirname(app)); return at < 0 ? places.length : at; };
   const found = find(HERDR_ID).map((app, at) => ({ app, at })).sort((a, b) => rank(a.app) - rank(b.app) || a.at - b.at);
   for (const { app } of found) if (isHerdr(app)) return app;
@@ -302,17 +315,25 @@ export function findHerdr({ fs, run, find, places }) {
 // onPath(fs, pathVar, name) → the first executable file `name` in an absolute folder of the
 //   PATH value `pathVar`, as written there, or null. A link is kept as a link: Herdr repairs
 //   its ~/.local/bin/herdr-app link each time it starts, so the link outlives a moved app.
+//   A folder where `name` is not there, is not a file or is not executable is passed over, as
+//   a shell does; any other error (a disk error, a folder that can't be searched) throws.
 export function onPath(fs, pathVar, name) {
   for (const folder of (pathVar ?? "").split(":")) {
     if (!folder.startsWith("/")) continue;
     const candidate = `${folder.replace(/\/+$/, "")}/${name}`;
-    try {
-      if (!fs.statSync(candidate).isFile()) continue;
-      fs.accessSync(candidate, fs.constants.X_OK);
-      return candidate;
-    } catch {
-      // Not there or not executable: a shell goes on to the next folder too.
+    let stat;
+    try { stat = fs.statSync(candidate); }
+    catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") continue;
+      throw error;
     }
+    if (!stat.isFile()) continue;
+    try { fs.accessSync(candidate, fs.constants.X_OK); }
+    catch (error) {
+      if (error.code === "EACCES") continue;
+      throw error;
+    }
+    return candidate;
   }
   return null;
 }
@@ -332,11 +353,11 @@ export function installRecord({ app, herdrApp }) {
   }, null, 2) + "\n";
 }
 
-// buildNotifier({ fs, run, zip, herdr, stage }) → the path of the built app inside `stage`.
-//   Unpacks the release, gives it our name, bundle ID and Herdr's icon, and signs it ad hoc:
-//   editing Info.plist breaks the release's own signature. The executable is the release's,
-//   changed only by the new signature.
-function buildNotifier({ fs, run, zip, herdr, stage }) {
+// buildNotifier({ fs, run, zip, icon, stage }) → the path of the built app inside `stage`.
+//   Unpacks the release, gives it our name, bundle ID and Herdr's icon (`icon`, the bytes of
+//   Herdr.icns), and signs it ad hoc: editing Info.plist breaks the release's own signature.
+//   The executable is the release's, changed only by the new signature.
+function buildNotifier({ fs, run, zip, icon, stage }) {
   fs.writeFileSync(`${stage}/notifier.zip`, zip);
   must(run("ditto", ["-x", "-k", `${stage}/notifier.zip`, `${stage}/unpacked`], "captured"), "ditto -x");
   const app = `${stage}/${APP.name}.app`;
@@ -345,7 +366,7 @@ function buildNotifier({ fs, run, zip, herdr, stage }) {
   for (const [key, value] of [["CFBundleName", APP.name], ["CFBundleDisplayName", APP.name], ["CFBundleIdentifier", APP.id], ["CFBundleIconFile", "Herdr"]]) {
     must(run("plutil", ["-replace", key, "-string", value, plist], "captured"), `plutil -replace ${key}`);
   }
-  fs.copyFileSync(`${herdr}/Contents/Resources/Herdr.icns`, `${app}/Contents/Resources/Herdr.icns`);
+  fs.writeFileSync(`${app}/Contents/Resources/Herdr.icns`, icon);
   must(run("codesign", ["--force", "--deep", "-s", "-", app], "captured"), "codesign");
   return app;
 }
@@ -367,21 +388,41 @@ function sameTree(fs, a, b) {
   });
 }
 
+// appRefused(fs, run, app) → null when nothing is at `app` or it is an earlier Herdr
+//   Notification (our bundle ID), which may be replaced; else why it may not be. Anything else
+//   there (another app, a file, a link, an app whose bundle ID can't be read) is the user's
+//   and is never moved or removed.
+function appRefused(fs, run, app) {
+  const there = kind(fs, app);
+  if (there === null) return null;
+  if (there !== "dir") return `${app} is a ${there === "link" ? "link" : "file"}, not an app with bundle ID ${APP.id}`;
+  let id;
+  try { id = plistValue(fs, run, `${app}/Contents/Info.plist`, "CFBundleIdentifier"); }
+  catch (error) { return `Cannot read the bundle ID of ${app}: ${error.message}`; }
+  if (id === APP.id) return null;
+  return `${app} has bundle ID ${id === null ? "none" : id}, not ${APP.id}`;
+}
+
 // placeApp({ fs, run }, built, target, pid): puts the app at `built` at `target`.
 //   It goes beside `target` under a hidden name first (renamed when on the same volume, else
 //   copied with ditto). What was at `target` (an older install) is moved aside, the new app
-//   renamed in, and the old one removed last: a step that fails leaves the old app in place.
+//   renamed in, and the old one removed last: a step that fails leaves the old app in place
+//   and nothing under the hidden name. `target` is checked again with appRefused right before
+//   it is moved, as the build takes a while.
 function placeApp({ fs, run }, built, target, pid) {
   const folder = dirname(target), name = target.slice(folder.length + 1);
   const fresh = `${folder}/.${name}.${pid}.new`, old = `${folder}/.${name}.${pid}.old`;
   fs.mkdirSync(folder, { recursive: true });
-  try { fs.renameSync(built, fresh); }
-  catch (error) {
-    if (error.code !== "EXDEV") throw error;
-    must(run("ditto", [built, fresh], "captured"), "ditto");
-  }
-  const there = kind(fs, target) !== null;
+  let there;
   try {
+    try { fs.renameSync(built, fresh); }
+    catch (error) {
+      if (error.code !== "EXDEV") throw error;
+      must(run("ditto", [built, fresh], "captured"), "ditto");
+    }
+    const refused = appRefused(fs, run, target);
+    if (refused !== null) throw new Error(`${refused}, so it was left as it is`);
+    there = kind(fs, target) !== null;
     if (there) fs.renameSync(target, old);
     try { fs.renameSync(fresh, target); }
     catch (error) {
@@ -410,30 +451,48 @@ function writeRecord(fs, file, text, pid) {
   return true;
 }
 
-// install({ fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier, log, warn }) → exit code
+// install({ args, fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier, log, warn }) → exit code
+//   args: the command line's arguments; there are none to give, so any is refused (exit 2).
 //   here: this repository's folder. home: the Herdr app's home. apps: { system, user }, the
 //   /Applications and ~/Applications folders. run: `runner` or a stand-in. find: `spotlight`
 //   or a stand-in. download(url) → the bytes. pathVar: the PATH herdr-app is looked up in.
 //   tmp: where the app is built. pid names files written beside their targets. notifier: the
 //   release to build from (NOTIFIER). log and warn print a line to stdout and stderr.
-//   Herdr, herdr-app, the mod's place and the zip's fingerprint are all checked before
-//   anything is written: if one fails, nothing has changed.
-export async function install({ fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier = NOTIFIER, log = console.log, warn = console.error }) {
+//   Herdr, herdr-app, the mod's place, what is at the app's place and the zip's fingerprint
+//   are all checked before anything is written: if one fails, nothing has changed.
+//   `herdr-app check` runs after them, as it writes gpui-kit.d.ts and jsconfig.json into the
+//   repository's mod whether it passes or not.
+export async function install({ args = [], fs, run, find, download, platform, here, home, apps, pathVar, tmp, pid, notifier = NOTIFIER, log = console.log, warn = console.error }) {
+  if (args.length > 0) {
+    warn(`install.mjs takes no arguments, not ${args.map((a) => JSON.stringify(a)).join(" ")}. Nothing was changed.`);
+    return 2;
+  }
   if (platform !== "darwin") {
     warn("Agent Notification is macOS only.");
     return 1;
   }
-  const herdrApp = onPath(fs, pathVar, "herdr-app");
+  let herdrApp;
+  try { herdrApp = onPath(fs, pathVar, "herdr-app"); }
+  catch (error) {
+    warn(`Cannot look for herdr-app on PATH: ${error.message}. Nothing was changed.`);
+    return 1;
+  }
   if (herdrApp === null) {
     warn("herdr-app not found on PATH. Herdr makes ~/.local/bin/herdr-app each time it starts: start Herdr once, put ~/.local/bin on PATH, then run this again. Nothing was changed.");
     return 1;
   }
-  const herdr = findHerdr({ fs, run, find, places: [apps.system, apps.user] });
+  let herdr, version;
+  try {
+    herdr = findHerdr({ fs, run, find, places: [apps.system, apps.user] });
+    if (herdr !== null) version = plistValue(fs, run, `${herdr}/Contents/Info.plist`, "CFBundleShortVersionString") ?? "";
+  } catch (error) {
+    warn(`Cannot look for the Herdr app: ${error.message}. Nothing was changed.`);
+    return 1;
+  }
   if (herdr === null) {
     warn(`No Herdr app (bundle ID ${HERDR_ID}) found by Spotlight or in ${apps.system} or ${apps.user}: install Herdr (https://herdr.dev), then run this again. Nothing was changed.`);
     return 1;
   }
-  const version = plistValue(run, `${herdr}/Contents/Info.plist`, "CFBundleShortVersionString") ?? "";
   if (version === SOURCE_BUILD) {
     const says = run(herdrApp, ["--version"], "captured").stdout.trim();
     warn(`Warning: ${herdr} is a source build (version ${SOURCE_BUILD}), whose version can't be checked here. The mod needs Herdr ${NEEDED} or newer; herdr-app says '${says || "nothing"}'. Going on.`);
@@ -441,13 +500,17 @@ export async function install({ fs, run, find, download, platform, here, home, a
     warn(`Agent Notification needs Herdr ${NEEDED} or newer; ${herdr} is '${version || "no version"}'. Update Herdr (Settings > Updates), then run this again. Nothing was changed.`);
     return 1;
   }
-  const icon = `${herdr}/Contents/Resources/Herdr.icns`;
-  if (kind(fs, icon) !== "file") {
-    warn(`${icon} not found: the notification app takes Herdr's icon from there. Nothing was changed.`);
+  const iconFile = `${herdr}/Contents/Resources/Herdr.icns`;
+  let icon;
+  try { icon = kind(fs, iconFile) === "file" ? fs.readFileSync(iconFile) : null; }
+  catch (error) {
+    warn(`Cannot read ${iconFile}: ${error.message}. Nothing was changed.`);
     return 1;
   }
-  const checked = run(herdrApp, ["check", `${here}/mods/${MOD}`], "shown").code;
-  if (checked !== 0) return checked;
+  if (icon === null) {
+    warn(`${iconFile} not found: the notification app takes Herdr's icon from there. Nothing was changed.`);
+    return 1;
+  }
 
   const mod = `${home}/mods/${MOD}`, source = `${here}/mods/${MOD}`;
   let place;
@@ -458,22 +521,32 @@ export async function install({ fs, run, find, download, platform, here, home, a
     return 1;
   }
 
+  const app = `${apps.user}/${APP.name}.app`;
+  const refused = appRefused(fs, run, app);
+  if (refused !== null) {
+    warn(`${refused}: it is not ${APP.name}, so it is left as it is. Move it out of the way, then run this again. Nothing was changed.`);
+    return 1;
+  }
+
+  const url = notifierUrl(notifier.version);
   let zip;
-  try { zip = await download(notifier.url); }
+  try { zip = await download(url); }
   catch (error) {
-    warn(`Cannot download ${notifier.url}: ${error.message}. Nothing was changed.`);
+    warn(`Cannot download ${url}: ${error.message}. Nothing was changed.`);
     return 1;
   }
   const sha256 = createHash("sha256").update(zip).digest("hex");
   if (sha256 !== notifier.sha256) {
-    warn(`${notifier.url} has SHA-256 ${sha256}, not the expected ${notifier.sha256}: the file is not the release this installer trusts. Nothing was changed.`);
+    warn(`${url} has SHA-256 ${sha256}, not the expected ${notifier.sha256}: the file is not the release this installer trusts. Nothing was changed.`);
     return 1;
   }
 
-  const app = `${apps.user}/${APP.name}.app`;
+  const checked = run(herdrApp, ["check", source], "shown").code;
+  if (checked !== 0) return checked;
+
   const stage = fs.mkdtempSync(`${tmp}/${MOD}-`);
   try {
-    const built = buildNotifier({ fs, run, zip, herdr, stage });
+    const built = buildNotifier({ fs, run, zip, icon, stage });
     if (kind(fs, app) === "dir" && sameTree(fs, built, app)) log(`${app}: already the same.`);
     else {
       placeApp({ fs, run }, built, app, pid);
@@ -524,7 +597,7 @@ if (invoked) {
   const here = fileURLToPath(new URL(".", import.meta.url)).replace(/\/$/, "");
   const run = runner(spawnSync);
   process.exitCode = await install({
-    fs, run, find: spotlight(run), platform: process.platform, here, pid: process.pid,
+    args: process.argv.slice(2), fs, run, find: spotlight(run), platform: process.platform, here, pid: process.pid,
     home: process.env.HERDR_APP_HOME || `${homedir()}/.config/herdr-app`,
     apps: { system: "/Applications", user: `${homedir()}/Applications` },
     pathVar: process.env.PATH, tmp: tmpdir(),

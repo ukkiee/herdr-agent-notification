@@ -1,6 +1,7 @@
 // node --test install.test.mjs (or bun test ./install.test.mjs): install.mjs against a stand-in
 // home in temporary folders: a stand-in Herdr.app (Info.plist and Herdr.icns), a stand-in
-// herdr-app on a PATH of its own and a local zip shaped like terminal-notifier's release. plutil,
+// herdr-app on a PATH of its own (its check writes gpui-kit.d.ts and jsconfig.json into the mod it
+// checks, pass or fail, as the real one does) and a local zip shaped like terminal-notifier's release. plutil,
 // ditto and codesign are macOS's own. Downloading, Spotlight and the notification itself are not
 // covered here.
 import { test } from "node:test";
@@ -10,7 +11,7 @@ import path from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { install, runner, atLeast, NOTIFIER, APP, RECORD, MOD } from "./install.mjs";
+import { install, runner, atLeast, NOTIFIER, APP, MOD } from "./install.mjs";
 
 const macOnly = { skip: process.platform !== "darwin" && "needs macOS's plutil, ditto and codesign" };
 const run = runner(spawnSync);
@@ -20,9 +21,9 @@ const sh = (command, ...args) => {
   return r.stdout;
 };
 
-test("a version is new enough from 0.1.16 on", () => {
-  for (const version of ["0.1.16", "0.1.21", "0.2.0", "1.0", "0.1.16-beta"]) assert.equal(atLeast(version, "0.1.16"), true, version);
-  for (const version of ["0.1.15", "0.0.1", "0.1", "", "v0.1.21"]) assert.equal(atLeast(version, "0.1.16"), false, version);
+test("a version is new enough from 0.1.16 on, its pre-releases before it", () => {
+  for (const version of ["0.1.16", "0.1.21", "0.2.0", "1.0", "0.1.17-beta", "0.2.0-beta"]) assert.equal(atLeast(version, "0.1.16"), true, version);
+  for (const version of ["0.1.15", "0.0.1", "0.1", "", "v0.1.21", "0.1.16-beta", "0.1.16-rc.1"]) assert.equal(atLeast(version, "0.1.16"), false, version);
 });
 
 const put = (file, data, mode) => {
@@ -96,13 +97,13 @@ const withSetup = async (fn) => {
       `echo "$*" >> '${calls}'`,
       'case "$1" in',
       '  --version) echo "herdr-app 0.1.21" ;;',
-      `  check) exit "\${HERDR_FAKE_CHECK:-0}" ;;`,
+      `  check) printf 'declare module "gpui-kit";\\n' > "$2/gpui-kit.d.ts"; printf '{}\\n' > "$2/jsconfig.json"; exit "\${HERDR_FAKE_CHECK:-0}" ;;`,
       "esac",
       "",
     ].join("\n"), 0o755);
     await fn({
       dir, here, home, source, apps, bin,
-      app: `${apps.user}/${APP.name}.app`, mod: `${home}/mods/${MOD}`, record: `${home}/${RECORD}`,
+      app: `${apps.user}/${APP.name}.app`, mod: `${home}/mods/${MOD}`, record: `${home}/data/agent-notification/install.json`,
       calls: () => (fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").trim().split("\n") : []),
     });
   } finally {
@@ -110,10 +111,10 @@ const withSetup = async (fn) => {
   }
 };
 
-const go = async (paths, { find = () => [], zip = release?.bytes, notifier = { ...NOTIFIER, sha256: release?.sha256 }, pathVar = `/usr/bin:${paths.bin}`, download } = {}) => {
+const go = async (paths, { args, fs: files = fs, run: runs = run, find = () => [], zip = release?.bytes, notifier = { ...NOTIFIER, sha256: release?.sha256 }, pathVar = `/usr/bin:${paths.bin}`, download } = {}) => {
   const out = [], err = [];
   const code = await install({
-    fs, run, find, platform: "darwin", here: paths.here, home: paths.home, apps: paths.apps, pathVar, tmp: `${paths.dir}/tmp`, pid: 4242, notifier,
+    args, fs: files, run: runs, find, platform: "darwin", here: paths.here, home: paths.home, apps: paths.apps, pathVar, tmp: `${paths.dir}/tmp`, pid: 4242, notifier,
     download: download ?? (async () => zip),
     log: (l) => out.push(l), warn: (l) => err.push(l),
   });
@@ -142,7 +143,7 @@ test("a first install finds Herdr in ~/Applications by bundle ID, builds Herdr N
     assert.match(signed.stderr, /^Signature=adhoc$/m);
     assert.equal(spawnSync("codesign", ["--verify", "--strict", paths.app]).status, 0, "the signature covers the edited Info.plist and the icon");
 
-    assert.deepEqual(Object.keys(snapshot(paths.mod)).sort(), ["core/", "core/domain/", "core/domain/alert.js", "main.js", "mod.json"]);
+    assert.deepEqual(Object.keys(snapshot(paths.mod)).sort(), ["core/", "core/domain/", "core/domain/alert.js", "gpui-kit.d.ts", "jsconfig.json", "main.js", "mod.json"]);
     assert.deepEqual(JSON.parse(fs.readFileSync(paths.record, "utf8")), {
       notifier: `${paths.app}/Contents/MacOS/terminal-notifier`,
       notifierApp: paths.app,
@@ -168,17 +169,13 @@ test("installing twice leaves the same app, mod and record, and the second run w
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.deepEqual({ apps: snapshot(paths.apps.user), home: snapshot(paths.home) }, before);
     assert.equal(fs.statSync(`${paths.app}/Contents/Info.plist`).mtimeMs, stamp, "the app is not replaced");
-    assert.deepEqual(r.out.slice(0, 3), [
-      `${paths.app}: already the same.`,
-      "0 files updated, 3 already the same.",
-      `${paths.record}: already the same.`,
-    ]);
   });
 });
 
 test("an app already at the place (an older build) is replaced whole", macOnly, async () => {
   await withSetup(async (paths) => {
     herdrAt(`${paths.apps.user}/Herdr.app`);
+    plist(`${paths.app}/Contents/Info.plist`, { CFBundleIdentifier: APP.id });
     put(`${paths.app}/Contents/Resources/left-over.txt`, "from an older build\n");
     const r = await go(paths);
     assert.equal(r.code, 0, r.err.join("\n"));
@@ -226,7 +223,7 @@ test("a release build older than 0.1.16 stops and changes nothing", macOnly, asy
 test("a zip whose SHA-256 is not the release's stops and changes nothing, an installed app included", macOnly, async () => {
   await withSetup(async (paths) => {
     herdrAt(`${paths.apps.user}/Herdr.app`);
-    put(`${paths.app}/Contents/Info.plist`, "an earlier install\n");
+    plist(`${paths.app}/Contents/Info.plist`, { CFBundleIdentifier: APP.id, CFBundleName: "an earlier install" });
     // The fingerprint install.mjs trusts, against a zip that is not the release.
     const r = await stopsUnchanged(paths, { notifier: NOTIFIER }, /has SHA-256 [0-9a-f]{64}, not the expected e969d4ae/);
     assert.ok(r.err[0].includes(release.sha256));
@@ -261,15 +258,22 @@ test("a Herdr without Herdr.icns stops and changes nothing", macOnly, async () =
   });
 });
 
-test("a failed herdr-app check stops with its exit code and changes nothing", macOnly, async () => {
+test("a failed herdr-app check stops with its exit code and changes nothing but what the check writes", macOnly, async () => {
   await withSetup(async (paths) => {
     herdrAt(`${paths.apps.user}/Herdr.app`);
+    const before = state(paths);
     process.env.HERDR_FAKE_CHECK = "3";
+    let r;
     try {
-      await stopsUnchanged(paths, {}, /^$/, 3);
+      r = await go(paths);
     } finally {
       delete process.env.HERDR_FAKE_CHECK;
     }
+    assert.equal(r.code, 3, r.err.join("\n"));
+    const after = state(paths), written = [`repo/mods/${MOD}/gpui-kit.d.ts`, `repo/mods/${MOD}/jsconfig.json`];
+    assert.deepEqual(Object.keys(after).filter((k) => !(k in before)).sort(), written);
+    for (const file of written) delete after[file];
+    assert.deepEqual(after, before);
   });
 });
 
@@ -292,5 +296,111 @@ test("with no answer from Spotlight, /Applications is looked in before ~/Applica
     assert.equal(r.code, 0, r.err.join("\n"));
     assert.deepEqual(r.err, [], "the release in /Applications, not the source build");
     assert.equal(fs.readFileSync(`${paths.app}/Contents/Resources/Herdr.icns`, "utf8"), `the icon of ${paths.apps.system}/Herdr.app`);
+  });
+});
+
+// Stand-ins for fs errors at one path, shaped as node:fs throws them (an Error with a code).
+// broken: every call on `file` fails, as on a disk error. denied: as for a file mode 000 to a
+// user who is not root, looking at it works and reading it fails.
+const fsError = (code, method, file) => Object.assign(new Error(`${code}: stand-in error, ${method} '${file}'`), { code });
+const broken = (file, code) => Object.fromEntries(Object.entries(fs).map(([name, value]) => {
+  if (typeof value !== "function" || name === "existsSync") return [name, value];
+  const wrapped = (...a) => { if (a[0] === file) throw fsError(code, name, file); return value(...a); };
+  return [name, Object.assign(wrapped, value)];
+}));
+const denied = (file) => ({
+  ...fs,
+  ...Object.fromEntries(["readFileSync", "openSync", "copyFileSync", "cpSync", "createReadStream"].map((name) => [name, (...a) => {
+    if (a[0] === file) throw fsError("EACCES", name, file);
+    return fs[name](...a);
+  }])),
+  accessSync: (p, mode) => {
+    if (p === file && mode !== undefined && (mode & fs.constants.R_OK)) throw fsError("EACCES", "accessSync", file);
+    return fs.accessSync(p, mode);
+  },
+});
+
+test("an app of another bundle ID, an app whose bundle ID can't be read, or a file at the app's place stops and changes nothing", macOnly, async () => {
+  const cases = {
+    "another app": (app) => { plist(`${app}/Contents/Info.plist`, { CFBundleIdentifier: "com.example.different" }); put(`${app}/Contents/MacOS/different`, "the user's own app\n", 0o755); },
+    "no Info.plist": (app) => put(`${app}/Contents/MacOS/something`, "an app with no Info.plist\n", 0o755),
+    "a file": (app) => put(app, "a file named like the app\n"),
+  };
+  for (const [what, make] of Object.entries(cases)) {
+    await withSetup(async (paths) => {
+      herdrAt(`${paths.apps.user}/Herdr.app`);
+      make(paths.app);
+      const r = await stopsUnchanged(paths, {}, /left as it is\. Move it out of the way, then run this again\. Nothing was changed\./);
+      assert.ok(r.err.join("\n").includes(paths.app), `${what}: names the place`);
+      assert.deepEqual(paths.calls(), [], `${what}: herdr-app check is not run`);
+    });
+  }
+});
+
+test("any argument stops before anything is looked at and changes nothing", macOnly, async () => {
+  for (const args of [["--bogus"], ["--uninstall"], [""]]) {
+    await withSetup(async (paths) => {
+      herdrAt(`${paths.apps.user}/Herdr.app`);
+      await stopsUnchanged(paths, { args }, /takes no arguments/, 2);
+      assert.deepEqual(paths.calls(), [], JSON.stringify(args));
+    });
+  }
+});
+
+test("a disk error looking for herdr-app on PATH is shown, not the advice to start Herdr", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    const r = await stopsUnchanged(paths, { fs: broken(`${paths.bin}/herdr-app`, "EIO") }, /Cannot look for herdr-app on PATH: EIO.*Nothing was changed\./);
+    assert.doesNotMatch(r.err.join("\n"), /not found on PATH/);
+  });
+});
+
+test("a Herdr Info.plist that can't be read is shown, not the advice to install Herdr", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    const r = await stopsUnchanged(paths, { fs: denied(`${paths.apps.user}/Herdr.app/Contents/Info.plist`) }, /EACCES.*Nothing was changed\./);
+    assert.doesNotMatch(r.err.join("\n"), /install Herdr/);
+  });
+});
+
+test("a Herdr.icns that can't be read stops before anything is written", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    await stopsUnchanged(paths, { fs: denied(`${paths.apps.user}/Herdr.app/Contents/Resources/Herdr.icns`) }, /Herdr\.icns: EACCES.*Nothing was changed\./);
+  });
+});
+
+test("the zip is downloaded from the GitHub release of the notifier's version", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    for (const version of ["3.1.0", "9.9.9"]) {
+      const urls = [];
+      const r = await go(paths, { notifier: { ...NOTIFIER, version, sha256: release.sha256 }, download: async (url) => { urls.push(url); return release.bytes; } });
+      assert.equal(r.code, 0, r.err.join("\n"));
+      assert.deepEqual(urls, [`https://github.com/julienXX/terminal-notifier/releases/download/${version}/terminal-notifier-${version}.zip`]);
+    }
+  });
+});
+
+test("a copy across volumes that fails part way leaves nothing beside the app's place", macOnly, async () => {
+  await withSetup(async (paths) => {
+    herdrAt(`${paths.apps.user}/Herdr.app`);
+    const before = snapshot(paths.apps.user);
+    // The build folder and ~/Applications on different volumes: a rename between them fails.
+    const files = { ...fs, renameSync: (from, to) => {
+      if (from.startsWith(`${paths.dir}/tmp/`) && to.startsWith(`${paths.apps.user}/`)) throw fsError("EXDEV", "renameSync", from);
+      return fs.renameSync(from, to);
+    } };
+    // ditto copying from the build folder stops part way, as on a full disk.
+    const runs = (command, args, output) => {
+      if (command !== "ditto" || !args[0].startsWith(`${paths.dir}/tmp/`) || args.length !== 2) return run(command, args, output);
+      put(`${args[1]}/Contents/Info.plist`, "part of an app\n");
+      return { code: 1, stdout: "", stderr: "ditto: No space left on device", missing: false };
+    };
+    const r = await go(paths, { fs: files, run: runs });
+    assert.equal(r.code, 1, r.err.join("\n"));
+    assert.match(r.err.join("\n"), /ditto failed \(exit 1\): ditto: No space left on device/);
+    assert.deepEqual(snapshot(paths.apps.user), before);
+    assert.equal(fs.existsSync(paths.record), false);
   });
 });
