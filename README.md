@@ -14,8 +14,10 @@ Notification Center, so you see them while you work in another app.
 ## What it does
 
 - **Agent alerts become system notifications.** They show under the name "Herdr Notification"
-  with Herdr's icon, with the title and body Herdr's own toast would show (the agent's name,
-  the space and the tab). This holds whether the Herdr window is in front or not.
+  with Herdr's icon, whether the Herdr window is in front or not. The title is the one Herdr's
+  own toast shows (the agent's name). The body is what the agent says it is doing (its status
+  message), or else its terminal's title, with the space and the tab above it. With neither,
+  the body is the space and the tab, as in Herdr's toast.
 - **A click takes you there.** Herdr comes to the front and shows that agent, in a space on
   another machine too.
 - **One notification per agent.** A new alert from the same agent replaces the last one, so
@@ -121,8 +123,8 @@ The mod checks the permission when it starts and every 60 seconds.
   goes from a Mac whose Herdr shows the agent as idle, and can stay on a Mac whose Herdr still
   shows it as finished. Uninstalling on one Mac doesn't stop the others.
 - **Banners or alerts, and the lock screen**, are set in the same place in System Settings.
-- **A locked Mac can show the alert on its lock screen**, with the agent's name, the space and
-  the tab. To keep it off a Mac, turn off showing on the lock screen there, on that Mac.
+- **A locked Mac can show the alert on its lock screen**, with the agent's name, its status
+  message or terminal title, the space and the tab. To keep it off a Mac, turn off showing on the lock screen there, on that Mac.
 - **Other notifications are cut to one card.** Herdr gives a toast mod other than its own a
   fixed 340×72 card, so a long notification from another mod or from Herdr shows the lines
   that fit and the rest is cut off. Herdr's own toast grows to fit; this one can't.
@@ -172,6 +174,10 @@ started.
 a layout Herdr ships, one with another toast mod, or one you switched to after installing. Run
 `node install.mjs` and read its notes.
 
+**The body shows only the space and the tab.** The agent gave no status message and its
+terminal has no title, or the mod could not read them: it asks herdr-core (`hc`) when it
+sends, and sends without them when `hc` does not answer within 1 second.
+
 **Notifications pile up one per agent instead of in one stack.** Set Notification grouping to
 By Application (see [Use](#use)).
 
@@ -203,8 +209,9 @@ notifications are still allowed in System Settings › Notifications › Herdr N
 - **Herdr's shared state**: the key `agent-notification.ready`, whether the notification app
   can take an alert.
 - **Herdr's Dock badge.**
-- **Programs it runs**: the notification app, to send, remove and check notifications, and,
-  when you click one, `herdr-app do agent.focus --terminal <address>`. The mod opens no network
+- **Programs it runs**: the notification app, to send, remove and check notifications;
+  `hc get <address> --json` before each send, for the agent's status message and terminal
+  title; and, when you click one, `herdr-app do agent.focus --terminal <address>`. The mod opens no network
   connection; the installer downloads one file from GitHub.
 
 How it is built and what to watch for: [RECIPE.md](RECIPE.md).

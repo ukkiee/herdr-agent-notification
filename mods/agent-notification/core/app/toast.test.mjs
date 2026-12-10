@@ -24,11 +24,13 @@ test("an agent alert with the app ready is sent: closed at once, then the app ge
     const plan = openToast({ props: blocked, ready: { ...ready, notifier }, appHome: `${at}/home`, now: 1796802334908 });
     assert.equal(plan.kind, "send");
     assert.equal(plan.overlay, "o105");
-    const r = spawnSync(plan.command, plan.args, { encoding: "utf8" });
+    // No hc on PATH: the alert goes out as Herdr gave it (notifier.test.mjs reads a record).
+    const r = spawnSync(plan.command, plan.args, { encoding: "utf8", env: { ...process.env, PATH: "/usr/bin:/bin" } });
     assert.equal(r.error, undefined);
     assert.deepEqual(fs.readFileSync(`${at}/args`, "utf8").split("\n").slice(0, -1), [
-      "-title", "\\Claude Code needs you", "-message", "\\mfe / 1", "-group", "agent-notification:imac-i7/t11z",
+      "-title", "\\Claude Code needs you", "-group", "agent-notification:imac-i7/t11z",
       "-execute", "'/u/.local/bin/herdr-app' do agent.focus --terminal 'imac-i7/t11z'", "-activate", "dev.herdr.app",
+      "-message", "\\mfe / 1",
     ]);
     const failed = fs.readdirSync(`${at}/home/${FAILED}`).filter(isFailureName);
     assert.equal(failed.length, 1);

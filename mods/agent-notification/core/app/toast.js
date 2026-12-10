@@ -44,7 +44,7 @@ export function openToast({ props, ready, appHome, now }) {
   if (!state?.ok) return { kind: "draw", toast: lookOf(p, state ? readyNotice(state.reason) : null) };
   const command = sendCommand({
     notifier: state.notifier,
-    args: sendArgs({ ...alert, herdrApp: state.herdrApp }),
+    send: sendArgs({ ...alert, herdrApp: state.herdrApp }),
     failedDir: `${appHome}/${FAILED}`,
     name: failureName(now, p.overlay),
     alert: failedAlert(alert),
