@@ -1,4 +1,5 @@
-// Which notifications are agent alerts, and the group key their system notification goes under.
+// Which notifications are agent alerts, what the agent says for its system notification, and the
+// group key that notification goes under.
 import { MOD } from "./install-record.js";
 
 // The prop a fallback toast carries: an agent alert the watch shows in the window because the
@@ -25,6 +26,20 @@ export function classify(props) {
     body: typeof p.body === "string" && p.body !== "" ? p.body : null,
     level: typeof p.level === "string" ? p.level : null,
   };
+}
+
+const said = (value) => (typeof value === "string" && value.trim() !== "" ? value : null);
+
+// messageOf(terminals, terminal) → what the agent at that address says, for its system
+// notification's message: the status message it reported, else its terminal title; null for
+// neither, or for an address not in the list. Text that is only whitespace counts as none.
+//   terminals: Herdr's terminals() as given. An entry's `status` is a plain word; the agent's
+//   own report, with its status message in `msg`, is `report`. A remote address carries its
+//   machine (`imac-i7/t11z`), as in the alert.
+export function messageOf(terminals, terminal) {
+  const entry = Array.isArray(terminals) ? terminals.find((t) => isObject(t) && t.address === terminal) : undefined;
+  if (entry === undefined) return null;
+  return said(isObject(entry.report) ? entry.report.msg : null) ?? said(entry.title);
 }
 
 // One system notification per agent: sending under the same key replaces the last one, and

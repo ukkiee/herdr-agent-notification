@@ -1,6 +1,6 @@
 // Runs the notification app: the arguments are core/domain/notifier.js's.
 import { exec } from "herdr";
-import { DIAGNOSE_ARGS, ASK_ARGS, READ_LIMIT_SECONDS, SEND_LIMIT_SECONDS, removeArgs } from "../../core/domain/notifier.js";
+import { DIAGNOSE_ARGS, ASK_ARGS, SEND_LIMIT_SECONDS, removeArgs } from "../../core/domain/notifier.js";
 
 // -diagnose answers in about 0.2 s; one that takes longer than this counts as the app not running.
 const DIAGNOSE_TIMEOUT_MS = 10000;
@@ -30,8 +30,7 @@ export async function ask(notifier) {
 
 // send({ command, args }): starts a toast copy's send and does not wait for it. The copy is
 // closed by then, which drops the answer but not the process; the command keeps its own time
-// limit and leaves a failure record, so nothing here can fail usefully. The command first reads
-// the terminal's record for up to READ_LIMIT_SECONDS.
+// limit and leaves a failure record, so nothing here can fail usefully.
 export function send({ command, args }) {
-  exec(command, args, { timeout: (READ_LIMIT_SECONDS + SEND_LIMIT_SECONDS + 10) * 1000 }).catch(() => {});
+  exec(command, args, { timeout: (SEND_LIMIT_SECONDS + 10) * 1000 }).catch(() => {});
 }

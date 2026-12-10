@@ -41,26 +41,20 @@ One mod, `agent-notification`, in two roles, told apart by props (main.js):
   - **recalls and badges**: `AgentWatch.observe` (core/app/watch.js) on every `render` and every
     1 s (`LOOK_EVERY_MS`).
 
-The send (notifier.js) runs, through `/bin/sh -c`, first `hc get <address> --json`, then:
+The send (notifier.js) runs, through `/bin/sh -c`:
 
 ```
-<notifier> -title \<title> -group agent-notification:<address>
-           -execute <click command> -activate dev.herdr.app
-           [-subtitle \<body>] -message \<status message, terminal title, or body or title>
+<notifier> -title \<title> [-subtitle \<body>] -message \<status message, terminal title, or body or title>
+           -group agent-notification:<address> -execute <click command> -activate dev.herdr.app
 ```
 
-- **The message comes from the terminal's record** (`MESSAGE_KEYS`): its `status.msg` when that
-  is non-empty text, else its `title`. Either way `-subtitle` is the body (`<space> / <tab>`),
-  left out when there is no body. When neither is there, or the record can't be read (no `hc`
-  on `PATH`, a non-zero exit, no answer within 1 s (`READ_LIMIT_SECONDS`), output that isn't
-  JSON), the message is the body, else the title, and there is no subtitle. A failed read is
-  not a failed send: it leaves no record. The in-window toasts still draw the props' title and
-  body.
-- **`hc` is found on `PATH`.** Herdr puts the folder of the core it runs at the front of its
-  own `PATH`, and `exec` passes that on. A stopped `hc` is waited for at most 1 s, so a send
-  can start up to about 1 s later.
-- **JSON is read with `/usr/bin/plutil -extract <key> raw -expect string`**, which takes a
-  file and fails on a missing key, `null` or a value that isn't text.
+- **The message is chosen as the toast copy opens** (toast.js, alert.js `messageOf`), from
+  Herdr's terminal list `terminals()`: in the entry with the alert's address, `report.msg`
+  (the agent's status message) when it has a character other than whitespace, else `title`
+  likewise. Either way `-subtitle` is the body (`<space> / <tab>`), left out when there is no
+  body. When neither is there, or the address isn't in the list, the message is the body, else
+  the title, and there is no subtitle. The send reads nothing itself, so sends start in the
+  order the alerts came. The in-window toasts still draw the props' title and body.
 - **No sound argument.** Herdr plays its own sound.
 - **One leading backslash on every shown text**, which terminal-notifier takes off.
 - **The click command is one argument** after `-execute` (notifier.js `clickCommand`), run
@@ -104,9 +98,9 @@ record and the failure records.
 - `mods/agent-notification/mod.json`: `{ "place": "none" }`. The mod appears only where the
   layout names it.
 - `mods/agent-notification/main.js`: the one `View`, both roles, and the wiring to Herdr.
-- `core/domain/`: the rules. `alert.js` (which notification is an agent alert, the group key),
-  `notifier.js` (the app's arguments, the click command, the send script with its record read,
-  the 1 s read limit and the 5 s send limit),
+- `core/domain/`: the rules. `alert.js` (which notification is an agent alert, what the agent
+  says, the group key), `notifier.js` (the app's arguments, the click command, the send script,
+  the 5 s limit),
   `ready.js` (the ready state and its notices), `failure.js` (failure records and their
   notices), `recall.js` (what to recall, the badge count), `install-record.js` (the record's
   place and keys, shared with the installer), `layout.js` (the toast value and the watch block,
@@ -146,12 +140,16 @@ Herdr:
   else changed.
 - **An agent's `seq`** rises only when its status word changes; seeing a finished agent turns it
   `idle` with the same `seq`.
-- **The mod API has no status message**: `agents()` gives the status word only. herdr-core's
-  record (`hc get <address> --json`) has `status.msg` and the terminal's `title` (`""` when
-  none); a remote address (`<machine>/<id>`) reads too, a local one in about 20 ms.
-- **A test program can't make a status message.** OSC 7501 with `msg=` or `message=` (after
-  `:` or `;`) left `status` empty or without `msg`; coding agents such as Claude Code fill it.
-  OSC 2 sets the terminal's title, and an empty one clears it to `""`.
+- **`terminals()` carries the agent's report.** In each entry `status` is the status word
+  and `report` the agent's own report, with its status message in `msg`; `title` is the
+  terminal's title. A remote terminal's `address` is `<machine>/<id>`, as in its alerts.
+  `agents()` gives the status word only. `hc get <address> --json` prints the same report as
+  `status`.
+- **Herdr hands mods the terminal list before it raises an alert**: in Herdr's `src/window.rs`,
+  `terminals_listed` calls `publish_terminals` before `tend_terminals`, which raises alerts.
+- **The test agent below has no status message.** The OSC 7501 forms tried, `msg=` or
+  `message=` after `:` or `;`, left the report empty or without `msg`; other forms were not
+  tried. Claude Code fills it. OSC 2 sets the terminal's title, and an empty one clears it.
 
 terminal-notifier:
 
@@ -352,8 +350,9 @@ Set up:
     check-a and bring another app to the front: a notification from Herdr Notification with
     Herdr's icon shows `check-a needs you` and `[check] space / <tab>`, the `[` included, and
     no subtitle, and makes no sound. Herdr's window shows no card for it. Then type
-    `title working 5 blocked` and look away again: it is replaced by one with the subtitle
-    `[check] space / <tab>` and the body `[check-a] at work`, both with the `[`;
+    `title working 5 blocked` and look away again: `working` takes that notification away, and
+    5 seconds later one shows with the subtitle `[check] space / <tab>` and the body
+    `[check-a] at work`, both with the `[`;
     `"$HOME/Applications/Herdr Notification.app/Contents/MacOS/terminal-notifier" -list agent-notification:<check-a>`
     prints the same. The Dock badge shows `1`.
 12. **The click.** Click that notification: Herdr comes to the front, showing check-a's tab with
@@ -375,11 +374,11 @@ Set up:
     permission; switch away before it asks: its notification shows `<agent> needs you`, and a
     click brings Herdr to it. Its body is the agent's status message, the `status.msg` that
     `hc get <its address> --json` prints, or the terminal's `title` when the agent gave none,
-    and its subtitle `<space> / <tab>`.
+    and its subtitle `<space> / <tab>`. An alert Herdr gives no space and tab has no subtitle,
+    and with neither its body is `<agent> needs you`.
 17. **A remote agent.** When Herdr shows a space on another machine, run a test agent there (as
     in Set up, with `agent check-r`) and type `title 5 blocked`, looking away: its notification
-    arrives with the body `[check-r] at work`, read from the other machine, and a click shows
-    it. Note whether the other Mac shows it too.
+    arrives with the body `[check-r] at work`, and a click shows it. Note whether the other Mac shows it too.
 
 ### Recall and badge
 
@@ -436,8 +435,9 @@ Set up:
     system notification again.
 26. **The send's limit and its records pass their tests.** `bun test ./mods/agent-notification/core`
     ends with `0 fail`. Among them: an app that runs past 5 s leaves a `timeout` record, a
-    non-zero exit leaves one with its code, each record is shown once as a fallback toast, and a
-    record read that fails or takes over 1 s sends the body as the message, with no record.
+    non-zero exit leaves one with its code, each record is shown once as a fallback toast, and an
+    alert whose terminal gives no status message or title, or is not in Herdr's list, sends the
+    body as the message with no subtitle.
 
 ### General notifications
 

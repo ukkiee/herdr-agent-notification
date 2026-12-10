@@ -1,6 +1,6 @@
 // What a toast copy does as it opens: Herdr opens one copy of the layout's toast mod for every
 // notification, with the notification as its props.
-import { classify, FALLBACK } from "../domain/alert.js";
+import { classify, messageOf, FALLBACK } from "../domain/alert.js";
 import { sendArgs, sendCommand } from "../domain/notifier.js";
 import { readReady, readyNotice } from "../domain/ready.js";
 import { FAILED, failureName, failedAlert } from "../domain/failure.js";
@@ -23,9 +23,11 @@ function lookOf(p, notice) {
   };
 }
 
-// openToast({ props, ready, appHome, now }) → the plan.
+// openToast({ props, ready, appHome, now, terminals }) → the plan.
 //   props: the copy's props. ready: shared(READY_KEY) as it is. appHome: appHome().
-//   now: Date.now(), which names a failure record.
+//   now: Date.now(), which names a failure record. terminals: Herdr's terminals(), called only
+//   for a send: what the agent says is read from it here, as the copy is closed before any
+//   answer could come. Herdr hands mods the list before it raises the alert.
 //   { kind: "send", overlay, command, args }: an agent alert the notification app may take.
 //     Close the overlay at once (Herdr draws an empty card while it is open), then exec
 //     command and args without waiting: the copy is gone before the send ends, and the
@@ -34,7 +36,7 @@ function lookOf(p, notice) {
 //     a fallback toast; or an agent alert while the app is not ready, with the reason's notice.
 //     No ready state yet draws it with no notice.
 //   { kind: "none" }: not a toast (no overlay id), nothing to do.
-export function openToast({ props, ready, appHome, now }) {
+export function openToast({ props, ready, appHome, now, terminals }) {
   const p = isObject(props) ? props : {};
   if (typeof p.overlay !== "string" || p.overlay === "") return { kind: "none" };
   const alert = classify(p);
@@ -44,7 +46,7 @@ export function openToast({ props, ready, appHome, now }) {
   if (!state?.ok) return { kind: "draw", toast: lookOf(p, state ? readyNotice(state.reason) : null) };
   const command = sendCommand({
     notifier: state.notifier,
-    send: sendArgs({ ...alert, herdrApp: state.herdrApp }),
+    args: sendArgs({ ...alert, herdrApp: state.herdrApp, said: messageOf(terminals(), alert.terminal) }),
     failedDir: `${appHome}/${FAILED}`,
     name: failureName(now, p.overlay),
     alert: failedAlert(alert),

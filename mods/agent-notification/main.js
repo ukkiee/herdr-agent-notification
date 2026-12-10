@@ -26,7 +26,7 @@ export default class AgentNotification extends View {
       this.startWatch(cx);
       return;
     }
-    const plan = openToast({ props: given, ready: shared(READY_KEY), appHome: appHome(), now: Date.now() });
+    const plan = openToast({ props: given, ready: shared(READY_KEY), appHome: appHome(), now: Date.now(), terminals });
     if (plan.kind === "send") {
       // Closed before the send: an open copy shows as an empty card (Phase 0, P0-2).
       closeOverlay(plan.overlay);

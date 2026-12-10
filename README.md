@@ -17,7 +17,8 @@ Notification Center, so you see them while you work in another app.
   with Herdr's icon, whether the Herdr window is in front or not. The title is the one Herdr's
   own toast shows (the agent's name). The body is what the agent says it is doing (its status
   message), or else its terminal's title, with the space and the tab above it. With neither,
-  the body is the space and the tab, as in Herdr's toast.
+  the body is the space and the tab, as in Herdr's toast. An alert that comes without a space
+  and a tab has nothing above the body, and with neither its body is the title.
 - **A click takes you there.** Herdr comes to the front and shows that agent, in a space on
   another machine too.
 - **One notification per agent.** A new alert from the same agent replaces the last one, so
@@ -175,8 +176,8 @@ a layout Herdr ships, one with another toast mod, or one you switched to after i
 `node install.mjs` and read its notes.
 
 **The body shows only the space and the tab.** The agent gave no status message and its
-terminal has no title, or the mod could not read them: it asks herdr-core (`hc`) when it
-sends, and sends without them when `hc` does not answer within 1 second.
+terminal has no title, as far as Herdr's list of terminals showed when the alert came. The
+mod reads that list as it sends and asks nothing else.
 
 **Notifications pile up one per agent instead of in one stack.** Set Notification grouping to
 By Application (see [Use](#use)).
@@ -209,9 +210,8 @@ notifications are still allowed in System Settings › Notifications › Herdr N
 - **Herdr's shared state**: the key `agent-notification.ready`, whether the notification app
   can take an alert.
 - **Herdr's Dock badge.**
-- **Programs it runs**: the notification app, to send, remove and check notifications;
-  `hc get <address> --json` before each send, for the agent's status message and terminal
-  title; and, when you click one, `herdr-app do agent.focus --terminal <address>`. The mod opens no network
+- **Programs it runs**: the notification app, to send, remove and check notifications, and,
+  when you click one, `herdr-app do agent.focus --terminal <address>`. The mod opens no network
   connection; the installer downloads one file from GitHub.
 
 How it is built and what to watch for: [RECIPE.md](RECIPE.md).
