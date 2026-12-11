@@ -11,6 +11,7 @@ A Herdr mod that sends Herdr's agent alerts (an agent needs you, or finished whi
 - When what the mod or the installer does changes, update both READMEs, RECIPE and GLOSSARY in the same commit. These public docs carry no personal paths, machine names or links to the local-only docs below.
 - Wiki: `docs/wiki/index.md` holds decisions and facts that outlast one session. It is local only (excluded through `.git/info/exclude`); skip it when it isn't there.
 - The Herdr mod authoring guide is outside this repo, at `~/.config/herdr-app/AGENTS.md`. Read it before writing mod code.
+- Before stating what a Herdr API call gives or lacks, in code, a brief or a doc, read its type in `~/.config/herdr-app/herdr.d.ts`.
 
 ## Working here
 
