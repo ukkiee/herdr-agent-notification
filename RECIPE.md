@@ -1,5 +1,14 @@
 # Agent Notification
 
+Herdr's agent alerts as macOS notifications. When an agent needs you, or finishes while you
+aren't looking at it, a notification from "Herdr Notification", with Herdr's icon, names the
+agent, where it runs (space / tab) and what it says it is doing; a click brings Herdr to the
+front on that agent. Add it with its installer, `node install.mjs` ([README.md](README.md)), not
+by copying the mod folder alone: the mod runs the notification app the installer builds and
+reads the record it writes.
+
+![Agent Notification](preview.png)
+
 How the mod is built, what to watch out for, and the checks to run by hand before calling it
 done. For what it does and how to install it, read [README.md](README.md).
 

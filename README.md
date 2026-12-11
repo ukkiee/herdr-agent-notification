@@ -6,6 +6,8 @@ A mod for the [Herdr](https://herdr.dev) desktop app (0.1.16 or newer), macOS on
 Herdr's agent alerts (an agent needs you, or finished while you weren't looking) to macOS
 Notification Center, so you see them while you work in another app.
 
+![Two agent alerts from Herdr Notification in macOS Notification Center](preview.png)
+
 **Contents:** [What it does](#what-it-does) · [Install](#install) · [Use](#use) ·
 [Uninstall](#uninstall) · [Troubleshooting](#troubleshooting) ·
 [What it changes on your Mac](#what-it-changes-on-your-mac) · [Contributing](#contributing) ·
